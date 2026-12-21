@@ -5,18 +5,31 @@
 #
 #   ./bin/gcs_backup.sh setup
 #   ./bin/gcs_backup.sh clean    # remove bucket (and all backups!) + GSA
+#
+# Optional overrides:
+#   GCS_LOCATION        Bucket location (default: REGION; set e.g. NAM4 or US
+#                       for dual-/multi-region disaster recovery).
+#   GCS_RETENTION_DAYS  If set (>0), applies a GCS bucket retention policy so
+#                       even a compromised identity holding objectAdmin cannot
+#                       permanently delete recent objects or noncurrent versions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=../config.sh
 source ./config.sh
 require_project
 
+GCS_LOCATION="${GCS_LOCATION:-$REGION}"
+GCS_RETENTION_DAYS="${GCS_RETENTION_DAYS:-0}"
+
 setup() {
-  local err
-  echo "==> Creating bucket gs://${GCS_BUCKET}"
+  local err lc_tmp=""
+  trap 'rm -f "${lc_tmp:-}"' EXIT
+
+  echo "==> Creating bucket gs://${GCS_BUCKET} (location: ${GCS_LOCATION})"
   if ! err=$(gcloud storage buckets create "gs://${GCS_BUCKET}" \
-      --project "$PROJECT_ID" --location "$REGION" \
-      --uniform-bucket-level-access 2>&1); then
+      --project "$PROJECT_ID" --location "$GCS_LOCATION" \
+      --uniform-bucket-level-access \
+      --public-access-prevention 2>&1); then
     if grep -qiE 'already exists|HTTPError 409' <<<"$err"; then
       echo "    (bucket already exists)"
     else
@@ -24,17 +37,30 @@ setup() {
     fi
   fi
 
-  # Object Versioning + 35d noncurrent expiry keeps deleted backups recoverable
-  # even though Barman retention requires roles/storage.objectAdmin.
-  echo "==> Enabling Object Versioning and 35d noncurrent lifecycle on gs://${GCS_BUCKET}"
-  gcloud storage buckets update "gs://${GCS_BUCKET}" --project "$PROJECT_ID" --versioning >/dev/null
-  local lc_tmp
+  # Enforce Public Access Prevention, Object Versioning, and 35d noncurrent
+  # expiry so deleted backups stay recoverable. Note: roles/storage.objectAdmin
+  # includes storage.objects.delete on archived generations too; set
+  # GCS_RETENTION_DAYS (and consider Bucket Lock) for ransomware protection.
+  echo "==> Hardening gs://${GCS_BUCKET} (PAP, Object Versioning, 35d noncurrent lifecycle)"
+  gcloud storage buckets update "gs://${GCS_BUCKET}" \
+    --project "$PROJECT_ID" \
+    --public-access-prevention \
+    --versioning >/dev/null
+
+  if [[ "$GCS_RETENTION_DAYS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "==> Applying ${GCS_RETENTION_DAYS}d bucket retention policy on gs://${GCS_BUCKET}"
+    gcloud storage buckets update "gs://${GCS_BUCKET}" \
+      --project "$PROJECT_ID" \
+      --retention-period="${GCS_RETENTION_DAYS}d" >/dev/null
+  fi
+
   lc_tmp=$(mktemp)
   cat >"$lc_tmp" <<'EOF'
 {"rule":[{"action":{"type":"Delete"},"condition":{"daysSinceNoncurrentTime":35,"isLive":false}}]}
 EOF
   gcloud storage buckets update "gs://${GCS_BUCKET}" --project "$PROJECT_ID" --lifecycle-file="$lc_tmp" >/dev/null
   rm -f "$lc_tmp"
+  lc_tmp=""
 
   echo "==> Creating service account ${GSA_EMAIL}"
   if ! err=$(gcloud iam service-accounts create "$GSA_NAME" \
@@ -46,6 +72,9 @@ EOF
     fi
   fi
 
+  # Barman retention pruning requires object deletion rights on the bucket.
+  # For strict multi-cluster isolation, use a dedicated GSA/bucket per cluster
+  # rather than sharing this GSA with non-production restore clusters.
   echo "==> Granting objectAdmin on the bucket"
   gcloud storage buckets add-iam-policy-binding "gs://${GCS_BUCKET}" \
     --member "serviceAccount:${GSA_EMAIL}" \

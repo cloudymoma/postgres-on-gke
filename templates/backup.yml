@@ -8,14 +8,30 @@ metadata:
   namespace: ${NAMESPACE}
 spec:
   retentionPolicy: "30d"
+  # Bound the Barman Cloud plugin sidecar with requests == limits so the
+  # Postgres instance Pod stays in the Guaranteed QoS class (enabling GKE
+  # static CPU pinning on the postgres container) and cannot starve node RAM
+  # during parallel base backups.
+  instanceSidecarConfiguration:
+    resources:
+      requests:
+        cpu: "300m"
+        memory: 1Gi
+      limits:
+        cpu: "300m"
+        memory: 1Gi
   configuration:
     destinationPath: gs://${GCS_BUCKET}/
     googleCredentials:
       gkeEnvironment: true
+    # zstd + parallel workers prevent WAL archiving from falling behind under
+    # high OLTP write throughput (single-threaded gzip stalls WAL flushing).
     wal:
-      compression: gzip
+      compression: zstd
+      maxParallel: 4
     data:
-      compression: gzip
+      compression: zstd
+      jobs: 4
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
