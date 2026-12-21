@@ -2,6 +2,14 @@ output "cluster_name" {
   value = google_container_cluster.pg.name
 }
 
+output "pg_node_pool" {
+  value = google_container_node_pool.pg_nodes.name
+}
+
+output "system_node_pool" {
+  value = google_container_node_pool.system_nodes.name
+}
+
 output "backup_bucket" {
   value = google_storage_bucket.backups.url
 }

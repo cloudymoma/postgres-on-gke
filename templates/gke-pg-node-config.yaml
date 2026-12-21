@@ -1,0 +1,23 @@
+# GKE node system configuration for dedicated PostgreSQL nodes (c4-highmem-4).
+# Applied by bin/gke.sh via --system-config-from-file. Keep aligned with
+# node_config.{kubelet_config,linux_node_config} in terraform/gcp/main.tf.
+kubeletConfig:
+  # Pin Guaranteed pods with integer CPU requests (Postgres: 3 vCPU) to
+  # exclusive physical cores, eliminating CFS quota throttling and cache thrash.
+  cpuManagerPolicy: static
+linuxConfig:
+  cgroupMode: CGROUP_MODE_V2
+  # Disable Transparent Huge Pages so khugepaged compaction never causes
+  # unpredictable latency stalls in PostgreSQL backends.
+  transparentHugepageEnabled: TRANSPARENT_HUGEPAGE_ENABLED_NEVER
+  # Pre-allocate 7 GiB (3584 x 2 MiB) of static HugePages for 6 GB
+  # shared_buffers plus PostgreSQL shared-memory metadata.
+  hugepageConfig:
+    hugepage_size2m: 3584
+  sysctl:
+    # Support deeper TCP listen queues under connection bursts.
+    net.core.somaxconn: '4096'
+    # Start background dirty-page writeback early (64 MiB) and cap dirty pages
+    # at 512 MiB instead of Linux's default 10%/20% ratios (multi-GiB bursts).
+    vm.dirty_background_bytes: '67108864'
+    vm.dirty_bytes: '536870912'

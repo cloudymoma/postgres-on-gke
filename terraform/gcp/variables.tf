@@ -4,9 +4,25 @@ variable "project_id" {
 }
 
 variable "region" {
-  description = "Region for the regional GKE cluster and backup bucket"
+  description = "Region for the regional GKE cluster (and default backup bucket location)"
   type        = string
   default     = "us-central1"
+}
+
+variable "backup_bucket_location" {
+  description = "Optional GCS backup bucket location (e.g. NAM4 or US for dual-/multi-region DR); defaults to var.region"
+  type        = string
+  default     = null
+}
+
+variable "backup_retention_days" {
+  description = "Optional GCS bucket retention policy in days (0 disables; >0 blocks premature deletion of backups and archived versions)"
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.backup_retention_days >= 0 && floor(var.backup_retention_days) == var.backup_retention_days
+    error_message = "backup_retention_days must be a non-negative integer."
+  }
 }
 
 variable "cluster_name" {
@@ -15,20 +31,48 @@ variable "cluster_name" {
   default     = "pg-gke"
 }
 
+variable "release_channel" {
+  description = "GKE release channel (STABLE recommended for production databases)"
+  type        = string
+  default     = "STABLE"
+  validation {
+    condition     = contains(["RAPID", "REGULAR", "STABLE", "EXTENDED"], var.release_channel)
+    error_message = "release_channel must be RAPID, REGULAR, STABLE, or EXTENDED."
+  }
+}
+
 variable "machine_type" {
-  description = "Node machine type"
+  description = "Dedicated PostgreSQL node machine type"
   type        = string
   default     = "c4-highmem-4"
 }
 
 variable "boot_disk_type" {
-  description = "Node boot disk type; C4 cannot boot from PD. Use pd-balanced for a machine_type without Hyperdisk (must match config.sh BOOT_DISK_TYPE)"
+  description = "Postgres node boot disk type; C4 cannot boot from PD. Use pd-balanced for a machine_type without Hyperdisk (must match config.sh BOOT_DISK_TYPE)"
   type        = string
   default     = "hyperdisk-balanced"
 }
 
 variable "nodes_per_zone" {
-  description = "Nodes per zone (regional cluster spans 3 zones)"
+  description = "Postgres nodes per zone (regional cluster spans 3 zones)"
+  type        = number
+  default     = 1
+}
+
+variable "pg_hugepage_size_2m" {
+  description = "Number of 2 MiB HugePages pre-allocated per Postgres node (3584 = 7 GiB for 6 GB shared_buffers; must match templates/gke-pg-node-config.yaml)"
+  type        = number
+  default     = 3584
+}
+
+variable "system_machine_type" {
+  description = "Machine type for the isolated system/operator/pooler node pool"
+  type        = string
+  default     = "e2-standard-2"
+}
+
+variable "system_nodes_per_zone" {
+  description = "System nodes per zone (regional cluster spans 3 zones)"
   type        = number
   default     = 1
 }
