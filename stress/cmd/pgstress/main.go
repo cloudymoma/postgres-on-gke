@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/binwu/postgres-on-gke/stress/internal/config"
@@ -119,7 +121,10 @@ func cmdCleanup(ctx context.Context, args []string) error {
 	return workload.Cleanup(ctx, pool)
 }
 
-func checkConnLimit(ctx context.Context, pool *pgxpool.Pool, host string, sc *config.Scenario) error {
+// checkConnLimit verifies that host can accept `needed` non-superuser
+// connections, accounting for both superuser_reserved_connections and
+// PostgreSQL 16+'s reserved_connections.
+func checkConnLimit(ctx context.Context, pool *pgxpool.Pool, host string, sc *config.Scenario, needed int) error {
 	var mcStr, srStr string
 	if err := pool.QueryRow(ctx, "SHOW max_connections").Scan(&mcStr); err != nil {
 		return fmt.Errorf("query max_connections on %s: %w", host, err)
@@ -131,19 +136,39 @@ func checkConnLimit(ctx context.Context, pool *pgxpool.Pool, host string, sc *co
 	if err != nil {
 		return fmt.Errorf("parse max_connections %q on %s: %w", mcStr, host, err)
 	}
-	reserved, err := strconv.Atoi(srStr)
+	superReserved, err := strconv.Atoi(srStr)
 	if err != nil {
 		return fmt.Errorf("parse superuser_reserved_connections %q on %s: %w", srStr, host, err)
 	}
-	usable := maxConns - reserved
-	needed := sc.MaxWorkers() + 4
+	// PostgreSQL 16+ also reserves connections for pg_use_reserved_connections.
+	reserved := 0
+	var rStr string
+	if err := pool.QueryRow(ctx, "SHOW reserved_connections").Scan(&rStr); err == nil {
+		reserved, _ = strconv.Atoi(rStr)
+	} else {
+		var pe *pgconn.PgError
+		if !errors.As(err, &pe) || pe.Code != "42704" {
+			logger.Printf("warning: could not read reserved_connections on %s: %v", host, err)
+		}
+	}
+
+	usable := maxConns - superReserved - reserved
 	if needed > usable {
 		return fmt.Errorf(
-			"host %s allows %d non-superuser connections (max_connections=%d, superuser_reserved_connections=%d), "+
-				"but scenario %q requires %d (max workers %d + 4 headroom); "+
+			"host %s allows %d non-superuser connections (max_connections=%d, superuser_reserved_connections=%d, reserved_connections=%d), "+
+				"but scenario %q requires %d connections (max workers %d plus pool/admin/sampler overhead); "+
 				"remedies: lower stages[].workers or raise max_connections (and re-check work_mem)",
-			host, usable, maxConns, reserved, sc.Name, needed, sc.MaxWorkers(),
+			host, usable, maxConns, superReserved, reserved, sc.Name, needed, sc.MaxWorkers(),
 		)
+	}
+
+	// Warn if currently open backends leave insufficient headroom on this host.
+	var existing int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'").Scan(&existing); err == nil {
+		if existing+needed > usable {
+			logger.Printf("warning: %s currently has %d client backends; %d needed may exceed %d usable connections",
+				host, existing, needed, usable)
+		}
 	}
 	return nil
 }
@@ -171,35 +196,43 @@ func cmdRun(ctx context.Context, args []string) error {
 
 	// Admin pool has no statement_timeout so DDL (PrepareTPCB / Cleanup) and
 	// startup connection probes are never cancelled by a tight scenario timeout.
-	admin, err := engine.NewPool(ctx, *rwHost, 2, 0)
+	const adminConns = 2
+	admin, err := engine.NewPool(ctx, *rwHost, adminConns, 0)
 	if err != nil {
 		return err
 	}
 	defer admin.Close()
 
-	if err := checkConnLimit(ctx, admin, *rwHost, sc); err != nil {
+	// Total primary connections: rw worker pool (MaxWorkers + 4) + admin (2) +
+	// dedicated sampler connection (1).
+	maxConns := sc.MaxWorkers() + 4
+	if err := checkConnLimit(ctx, admin, *rwHost, sc, maxConns+adminConns+1); err != nil {
 		return err
 	}
-	if *roHost != *rwHost {
+
+	// Only probe and open a separate RO pool when the scenario actually issues
+	// read-only statements; otherwise write-only scenarios (e.g. tpcb.yaml)
+	// would fail on single-instance clusters where <cluster>-ro has no endpoints.
+	needsRO := *roHost != *rwHost && sc.UsesTarget(config.TargetRO)
+	if needsRO {
 		roProbe, err := engine.NewPool(ctx, *roHost, 1, 0)
 		if err != nil {
 			return err
 		}
-		err = checkConnLimit(ctx, roProbe, *roHost, sc)
+		err = checkConnLimit(ctx, roProbe, *roHost, sc, maxConns)
 		roProbe.Close()
 		if err != nil {
 			return err
 		}
 	}
 
-	maxConns := sc.MaxWorkers() + 4
 	rw, err := engine.NewPool(ctx, *rwHost, maxConns, sc.StatementTimeout)
 	if err != nil {
 		return err
 	}
 	defer rw.Close()
 	ro := rw
-	if *roHost != *rwHost {
+	if needsRO {
 		if ro, err = engine.NewPool(ctx, *roHost, maxConns, sc.StatementTimeout); err != nil {
 			return err
 		}
@@ -234,7 +267,10 @@ func cmdRun(ctx context.Context, args []string) error {
 	}
 
 	jsonPath := filepath.Join(*out, "results.json")
-	b, _ := json.MarshalIndent(res, "", " ")
+	b, err := json.MarshalIndent(res, "", " ")
+	if err != nil {
+		return fmt.Errorf("marshal results: %w", err)
+	}
 	if err := os.WriteFile(jsonPath, b, 0o644); err != nil {
 		return err
 	}
@@ -247,7 +283,9 @@ func cmdRun(ctx context.Context, args []string) error {
 		f.Close()
 		return err
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
 	logger.Printf("wrote %s and %s", jsonPath, htmlPath)
 
 	if *hold > 0 {

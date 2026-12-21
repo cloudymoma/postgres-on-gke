@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,10 @@ func TestValidate(t *testing.T) {
 		{"duplicate statement", func(s *Scenario) { s.Statements = append(s.Statements, s.Statements[0]) }, "duplicate statement"},
 		{"bad target", func(s *Scenario) { s.Statements[0].Target = "primary" }, "target must be rw or ro"},
 		{"max < min", func(s *Scenario) { s.Statements[0].Args[0].Max = 0 }, "max (0) < min (1)"},
+		{"int range overflow", func(s *Scenario) {
+			s.Statements[0].Args[0].Min = math.MinInt64
+			s.Statements[0].Args[0].Max = math.MaxInt64
+		}, "overflows int64"},
 		{"unknown arg type", func(s *Scenario) { s.Statements[0].Args[0].Type = "uuid" }, "type must be int or choice"},
 		{"choice needs choices", func(s *Scenario) { s.Statements[0].Args[0] = Arg{Name: "a", Type: "choice"} }, "needs choices"},
 		{"unknown param", func(s *Scenario) {
@@ -58,6 +63,21 @@ func TestValidate(t *testing.T) {
 				t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestUsesTarget(t *testing.T) {
+	tpcb := &Scenario{Name: "tpcb", Prepare: PrepareTPCB, Stages: []Stage{{Workers: 1, Duration: time.Second}}}
+	tpcb.Normalize()
+	if !tpcb.UsesTarget(TargetRW) || tpcb.UsesTarget(TargetRO) {
+		t.Fatalf("built-in TPC-B should only target rw: rw=%v ro=%v", tpcb.UsesTarget(TargetRW), tpcb.UsesTarget(TargetRO))
+	}
+
+	mixed := base()
+	mixed.Statements = append(mixed.Statements, Statement{Name: "r", Target: TargetRO, SQL: "SELECT 1"})
+	mixed.Normalize()
+	if !mixed.UsesTarget(TargetRW) || !mixed.UsesTarget(TargetRO) {
+		t.Fatalf("mixed scenario should target both rw and ro")
 	}
 }
 

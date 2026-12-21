@@ -92,7 +92,6 @@ type stageInfo struct {
 type stageAcc struct {
 	info  stageInfo
 	end   time.Time
-	stmts []*acc
 	total *acc
 }
 
@@ -105,14 +104,15 @@ type Aggregator struct {
 	stage   atomic.Pointer[stageInfo]
 	stageCh chan stageInfo
 
-	start   time.Time
-	cur     []*acc // current bucket, per statement
-	curTot  *acc
-	overall []*acc
-	overTot *acc
-	stages  []*stageAcc
-	series  []Bucket
-	done    chan struct{}
+	start     time.Time
+	lastFlush time.Time
+	cur       []*acc // current bucket, per statement
+	curTot    *acc
+	overall   []*acc
+	overTot   *acc
+	stages    []*stageAcc
+	series    []Bucket
+	done      chan struct{}
 }
 
 // NewAggregator creates an aggregator for the named statements reading
@@ -151,6 +151,7 @@ func (a *Aggregator) SetStage(index, workers int) {
 func (a *Aggregator) Run(start time.Time) {
 	defer close(a.done)
 	a.start = start
+	a.lastFlush = start
 	ticker := time.NewTicker(a.tick)
 	defer ticker.Stop()
 	for {
@@ -160,10 +161,19 @@ func (a *Aggregator) Run(start time.Time) {
 		case s, ok := <-a.in:
 			if !ok {
 				a.drainStages()
+				now := time.Now()
+				// Flush the trailing bucket only when no full bucket was
+				// emitted yet, or when the partial window is >= half a tick
+				// and lands in a new integer bucket T. This prevents duplicate
+				// T timestamps and artificial cliff drops at the end of charts
+				// while overall/stage summaries still include every sample.
 				if a.curTot.h.TotalCount() > 0 || a.curTot.errors > 0 {
-					a.flush(time.Now())
+					t := int(now.Sub(a.start) / a.tick)
+					if len(a.series) == 0 || (t > a.series[len(a.series)-1].T && now.Sub(a.lastFlush) >= a.tick/2) {
+						a.flush(now)
+					}
 				}
-				a.closeStage(time.Now())
+				a.closeStage(now)
 				return
 			}
 			a.drainStages()
@@ -194,10 +204,7 @@ func (a *Aggregator) applyStage(info stageInfo) *stageAcc {
 		return a.stages[n-1]
 	}
 	a.closeStage(info.start)
-	st := &stageAcc{info: info, total: newAcc(), stmts: make([]*acc, len(a.names))}
-	for i := range a.names {
-		st.stmts[i] = newAcc()
-	}
+	st := &stageAcc{info: info, total: newAcc()}
 	a.stages = append(a.stages, st)
 	return st
 }
@@ -228,7 +235,6 @@ func (a *Aggregator) record(s Sample) {
 	a.overall[s.Stmt].record(s)
 	a.overTot.record(s)
 	if st := a.currentStage(); st != nil {
-		st.stmts[s.Stmt].record(s)
 		st.total.record(s)
 	}
 }
@@ -246,6 +252,7 @@ func (a *Aggregator) flush(now time.Time) {
 		c.reset()
 	}
 	a.curTot.reset()
+	a.lastFlush = now
 	a.series = append(a.series, b)
 }
 

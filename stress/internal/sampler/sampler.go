@@ -14,33 +14,54 @@ import (
 	"github.com/binwu/postgres-on-gke/stress/internal/metrics"
 )
 
-type raw struct {
+// dbConn is the minimal subset of *pgx.Conn used by Sampler, allowing unit
+// tests to exercise rate math and partial-failure handling directly.
+type dbConn interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	IsClosed() bool
+	Close(ctx context.Context) error
+}
+
+type dbStats struct {
 	at                                   time.Time
 	commit, rollback, blksRead, blksHit  int64
 	tupReturned, tupFetched, tupModified int64
 	tempBytes, deadlocks                 int64
-	walBytes                             float64
-	active, idle, idleInTx, waiting      int
-	replicas                             []metrics.ReplicaSample
+}
+
+type walStats struct {
+	at       time.Time
+	walBytes float64
 }
 
 // Sampler collects server-side samples at a fixed interval over a dedicated connection.
 type Sampler struct {
-	conn       *pgx.Conn
+	conn       dbConn
 	connCfg    *pgx.ConnConfig
 	interval   time.Duration
 	infoLoaded bool
+	seeded     bool
 
 	mu      sync.Mutex
 	samples []metrics.ServerSample
 	errs    map[string]string
 	info    metrics.ServerInfo
 	skip    map[string]bool
-	prev    *raw
+	prevDB  *dbStats
+	prevWAL *walStats
 }
 
 // New creates a sampler that polls using conn (and reconnects with connCfg if closed).
 func New(conn *pgx.Conn, connCfg *pgx.ConnConfig, interval time.Duration) *Sampler {
+	var c dbConn
+	if conn != nil {
+		c = conn
+	}
+	return newWithConn(c, connCfg, interval)
+}
+
+func newWithConn(conn dbConn, connCfg *pgx.ConnConfig, interval time.Duration) *Sampler {
 	return &Sampler{
 		conn:     conn,
 		connCfg:  connCfg,
@@ -114,8 +135,8 @@ func (s *Sampler) fail(ctx context.Context, view string, err error) {
 		s.errs[view] = err.Error()
 	}
 	// Only give up permanently on causes that cannot resolve themselves.
-	// Connection exhaustion and poll timeouts are exactly the conditions we
-	// most need to keep observing.
+	// Connection exhaustion, recovery transitions (55000), and poll timeouts
+	// are transient conditions we must keep observing.
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
 		switch pe.Code {
@@ -170,21 +191,30 @@ func (s *Sampler) poll(ctx context.Context, start time.Time) {
 	// server-side via RuntimeParams["statement_timeout"] = SampleInterval.
 	cctx, cancel := context.WithTimeout(ctx, 2*s.interval+10*time.Second)
 	defer cancel()
-	r := &raw{at: time.Now()}
-	ok := true
+	now := time.Now()
+
+	var (
+		dbCur                           dbStats
+		walCur                          walStats
+		active, idle, idleInTx, waiting int
+		replicas                        []metrics.ReplicaSample
+		dbOK, actOK, walOK, repOK       bool
+	)
 
 	if !s.skip["pg_stat_database"] {
+		dbCur.at = now
 		err := s.conn.QueryRow(cctx, `SELECT xact_commit, xact_rollback, blks_read, blks_hit,
 			tup_returned, tup_fetched, tup_inserted + tup_updated + tup_deleted, temp_bytes, deadlocks
 			FROM pg_stat_database WHERE datname = current_database()`).Scan(
-			&r.commit, &r.rollback, &r.blksRead, &r.blksHit,
-			&r.tupReturned, &r.tupFetched, &r.tupModified, &r.tempBytes, &r.deadlocks)
+			&dbCur.commit, &dbCur.rollback, &dbCur.blksRead, &dbCur.blksHit,
+			&dbCur.tupReturned, &dbCur.tupFetched, &dbCur.tupModified, &dbCur.tempBytes, &dbCur.deadlocks)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			s.fail(ctx, "pg_stat_database", err)
-			ok = false
+		} else {
+			dbOK = true
 		}
 	}
 	if !s.skip["pg_stat_activity"] {
@@ -194,22 +224,25 @@ func (s *Sampler) poll(ctx context.Context, start time.Time) {
 			count(*) FILTER (WHERE state LIKE 'idle in transaction%'),
 			count(*) FILTER (WHERE state = 'active' AND wait_event_type IS NOT NULL)
 			FROM pg_stat_activity WHERE backend_type = 'client backend'`).Scan(
-			&r.active, &r.idle, &r.idleInTx, &r.waiting)
+			&active, &idle, &idleInTx, &waiting)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			s.fail(ctx, "pg_stat_activity", err)
-			ok = false
+		} else {
+			actOK = true
 		}
 	}
 	if !s.skip["wal"] {
-		if err := s.conn.QueryRow(cctx, "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::float8").Scan(&r.walBytes); err != nil {
+		walCur.at = now
+		if err := s.conn.QueryRow(cctx, "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::float8").Scan(&walCur.walBytes); err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			s.fail(ctx, "wal", err)
-			ok = false
+		} else {
+			walOK = true
 		}
 	}
 	if !s.skip["pg_stat_replication"] {
@@ -222,8 +255,8 @@ func (s *Sampler) poll(ctx context.Context, start time.Time) {
 				return
 			}
 			s.fail(ctx, "pg_stat_replication", err)
-			ok = false
 		} else {
+			scanOK := true
 			for rows.Next() {
 				var rep metrics.ReplicaSample
 				if err := rows.Scan(&rep.Name, &rep.LagBytes, &rep.LagMs); err != nil {
@@ -232,69 +265,101 @@ func (s *Sampler) poll(ctx context.Context, start time.Time) {
 						return
 					}
 					s.fail(ctx, "pg_stat_replication", err)
-					ok = false
+					scanOK = false
 					break
 				}
-				r.replicas = append(r.replicas, rep)
+				replicas = append(replicas, rep)
 			}
 			rows.Close()
-			if err := rows.Err(); err != nil {
-				if ctx.Err() != nil {
-					return
+			if scanOK {
+				if err := rows.Err(); err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					s.fail(ctx, "pg_stat_replication", err)
+				} else {
+					repOK = true
 				}
-				s.fail(ctx, "pg_stat_replication", err)
-				ok = false
 			}
 		}
 	}
 
-	if !ok {
+	// Emit partial samples whenever at least one view succeeded so a single
+	// transient view error (e.g. pg_current_wal_lsn() during failover recovery)
+	// does not discard healthy pg_stat_database or pg_stat_activity metrics.
+	if !dbOK && !actOK && !walOK && !repOK {
 		return
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.info.Instances == 0 || len(r.replicas)+1 > s.info.Instances {
-		s.info.Instances = len(r.replicas) + 1
+	if repOK && (s.info.Instances == 0 || len(replicas)+1 > s.info.Instances) {
+		s.info.Instances = len(replicas) + 1
 	}
-	if s.prev == nil {
-		s.prev = r
-		return
-	}
-	p := s.prev
-	dt := r.at.Sub(p.at).Seconds()
-	if dt <= 0 {
-		return
-	}
-	// Counters reset on pg_stat_reset() and on failover; never report negative rates.
-	rate := func(a, b int64) float64 {
-		if a < b {
-			return 0
+
+	// The very first successful poll seeds cumulative counters without emitting
+	// a sample, avoiding a misleading zero-delta point at t=0.
+	if !s.seeded {
+		if dbOK {
+			c := dbCur
+			s.prevDB = &c
 		}
-		return float64(a-b) / dt
+		if walOK {
+			w := walCur
+			s.prevWAL = &w
+		}
+		s.seeded = true
+		return
 	}
-	walRate := 0.0
-	if r.walBytes > p.walBytes {
-		walRate = (r.walBytes - p.walBytes) / dt
+
+	smp := metrics.ServerSample{T: int(now.Sub(start).Seconds())}
+	if dbOK {
+		if s.prevDB != nil {
+			dt := dbCur.at.Sub(s.prevDB.at).Seconds()
+			if dt > 0 {
+				// Counters reset on pg_stat_reset() and on failover; never report negative rates.
+				rate := func(a, b int64) float64 {
+					if a < b {
+						return 0
+					}
+					return float64(a-b) / dt
+				}
+				p := s.prevDB
+				smp.CommitsPerSec = rate(dbCur.commit, p.commit)
+				smp.RollbacksPerSec = rate(dbCur.rollback, p.rollback)
+				smp.TupReturnedPerSec = rate(dbCur.tupReturned, p.tupReturned)
+				smp.TupModifiedPerSec = rate(dbCur.tupModified, p.tupModified)
+				smp.TempBytesPerSec = rate(dbCur.tempBytes, p.tempBytes)
+				smp.Deadlocks = rate(dbCur.deadlocks, p.deadlocks)
+				dHit := dbCur.blksHit - p.blksHit
+				dRead := dbCur.blksRead - p.blksRead
+				if dHit >= 0 && dRead >= 0 && dHit+dRead > 0 {
+					ratio := float64(dHit) / float64(dHit+dRead)
+					smp.CacheHitRatio = &ratio
+				}
+			}
+		}
+		c := dbCur
+		s.prevDB = &c
 	}
-	smp := metrics.ServerSample{
-		T:                 int(r.at.Sub(start).Seconds()),
-		CommitsPerSec:     rate(r.commit, p.commit),
-		RollbacksPerSec:   rate(r.rollback, p.rollback),
-		TupReturnedPerSec: rate(r.tupReturned, p.tupReturned),
-		TupModifiedPerSec: rate(r.tupModified, p.tupModified),
-		TempBytesPerSec:   rate(r.tempBytes, p.tempBytes),
-		WALBytesPerSec:    walRate,
-		Deadlocks:         rate(r.deadlocks, p.deadlocks),
-		Active:            r.active, Idle: r.idle, IdleInTx: r.idleInTx, Waiting: r.waiting,
-		Replicas: r.replicas,
+	if walOK {
+		if s.prevWAL != nil {
+			dt := walCur.at.Sub(s.prevWAL.at).Seconds()
+			if dt > 0 && walCur.walBytes > s.prevWAL.walBytes {
+				smp.WALBytesPerSec = (walCur.walBytes - s.prevWAL.walBytes) / dt
+			}
+		}
+		w := walCur
+		s.prevWAL = &w
 	}
-	dHit := r.blksHit - p.blksHit
-	dRead := r.blksRead - p.blksRead
-	if dHit >= 0 && dRead >= 0 && dHit+dRead > 0 {
-		ratio := float64(dHit) / float64(dHit+dRead)
-		smp.CacheHitRatio = &ratio
+	if actOK {
+		smp.Active = active
+		smp.Idle = idle
+		smp.IdleInTx = idleInTx
+		smp.Waiting = waiting
+	}
+	if repOK {
+		smp.Replicas = replicas
 	}
 	s.samples = append(s.samples, smp)
-	s.prev = r
 }

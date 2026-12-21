@@ -48,9 +48,34 @@ func TestAggregatorSummariesAndStages(t *testing.T) {
 	if stages[0].DurationSec <= 0 || stages[1].DurationSec <= 0 {
 		t.Fatalf("stage durations must be positive: %+v", stages)
 	}
-	// one final flush on close
+	// one final flush on close when no full tick fired
 	if len(series) != 1 || series[0].Total.Count != 102 || series[0].Stage != 1 || series[0].Workers != 10 {
 		t.Fatalf("series wrong: %+v", series)
+	}
+}
+
+func TestAggregatorDropsTinyTrailingPartialBucket(t *testing.T) {
+	in := make(chan Sample, 64)
+	a := NewAggregator([]string{"x"}, in, 80*time.Millisecond)
+	start := time.Now()
+	go a.Run(start)
+
+	a.SetStage(0, 1)
+	in <- Sample{Stmt: 0, Latency: time.Millisecond}
+	time.Sleep(100 * time.Millisecond) // let one full tick flush
+	// Immediately send one sample and close within the same partial bucket.
+	in <- Sample{Stmt: 0, Latency: time.Millisecond}
+	close(in)
+	a.Wait()
+
+	series, _, _, overall := a.Results(100 * time.Millisecond)
+	if overall.Count != 2 {
+		t.Fatalf("overall must still include all samples, got %d", overall.Count)
+	}
+	for i := 1; i < len(series); i++ {
+		if series[i].T <= series[i-1].T {
+			t.Fatalf("series timestamps must be strictly increasing, got %+v", series)
+		}
 	}
 }
 

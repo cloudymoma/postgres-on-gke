@@ -15,6 +15,7 @@ func TestClassify(t *testing.T) {
 		want string
 	}{
 		{&pgconn.PgError{Code: "40001"}, "40001"},
+		{&pgconn.PgError{Code: "57014"}, "timeout"},
 		{context.DeadlineExceeded, "timeout"},
 		{&net.OpError{Op: "dial", Err: errors.New("refused")}, "conn"},
 		{errors.New("anything else"), "conn"},

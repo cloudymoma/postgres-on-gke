@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -191,6 +192,10 @@ func (s *Scenario) Validate() error {
 				if a.Max < a.Min {
 					return fmt.Errorf("statement %q: arg %q max (%d) < min (%d)", st.Name, a.Name, a.Max, a.Min)
 				}
+				// Guard against int64 overflow in Max - Min + 1 passed to rand.Int64N.
+				if uint64(a.Max)-uint64(a.Min) >= math.MaxInt64 {
+					return fmt.Errorf("statement %q: arg %q range [%d, %d] overflows int64", st.Name, a.Name, a.Min, a.Max)
+				}
 			case "choice":
 				if len(a.Choices) == 0 {
 					return fmt.Errorf("statement %q: arg %q needs choices", st.Name, a.Name)
@@ -211,6 +216,20 @@ func (s *Scenario) Validate() error {
 		}
 	}
 	return nil
+}
+
+// UsesTarget reports whether any statement in the scenario targets t.
+// Built-in TPC-B (prepare: tpcb with no explicit statements) targets rw only.
+func (s *Scenario) UsesTarget(t Target) bool {
+	if len(s.Statements) == 0 && s.Prepare == PrepareTPCB {
+		return t == TargetRW
+	}
+	for _, st := range s.Statements {
+		if st.Target == t {
+			return true
+		}
+	}
+	return false
 }
 
 // MaxWorkers is the largest worker count across stages.

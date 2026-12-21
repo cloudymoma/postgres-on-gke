@@ -242,19 +242,28 @@ func NewPool(ctx context.Context, host string, maxConns int, stmtTimeout time.Du
 	if maxConns < 1 || maxConns > 100_000 {
 		return nil, fmt.Errorf("invalid maxConns %d", maxConns)
 	}
-	cfg, err := pgxpool.ParseConfig(fmt.Sprintf("host=%s application_name=pgstress", host))
+	// Parse empty DSN so libpq PG* environment variables are loaded without
+	// interpolating host into a connection string.
+	cfg, err := pgxpool.ParseConfig("")
 	if err != nil {
 		return nil, err
 	}
+	cfg.ConnConfig.Host = host
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	cfg.ConnConfig.RuntimeParams["application_name"] = "pgstress"
 	cfg.MaxConns = int32(maxConns)
+	// Recycle connections periodically with jitter so reads behind Kubernetes
+	// ClusterIP Services (-ro) rebalance evenly across streaming replicas and
+	// pick up newly scaled replicas rather than staying pinned for 1 hour.
+	cfg.MaxConnLifetime = 5 * time.Minute
+	cfg.MaxConnLifetimeJitter = 30 * time.Second
 	cfg.ConnConfig.ConnectTimeout = 10 * time.Second
 	// Enforce the statement timeout server-side. Cancelling a client context
 	// mid-query makes pgx close the socket, destroying the pooled connection;
 	// PostgreSQL instead returns 57014 and leaves the session usable.
 	if stmtTimeout > 0 {
-		if cfg.ConnConfig.RuntimeParams == nil {
-			cfg.ConnConfig.RuntimeParams = map[string]string{}
-		}
 		cfg.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(max(1, stmtTimeout.Milliseconds()), 10)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
