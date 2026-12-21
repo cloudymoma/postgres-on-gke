@@ -1,4 +1,7 @@
 # Rendered by run.sh with envsubst. One Job per test run.
+# On production clusters, database nodes are tainted (dedicated=postgres:NoSchedule),
+# so pgstress naturally schedules onto the isolated system pool. Preferred
+# anti-affinity is retained for single-pool demo clusters.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -20,7 +23,7 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
-      # Keep the load generator off the database nodes so it doesn't steal their CPU.
+      # Keep the load generator off the database nodes on single-pool demo clusters.
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -33,7 +36,7 @@ spec:
       containers:
         - name: pgstress
           image: ${IMAGE}
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           args:
             - run
             - -scenario=/scenarios/scenario.yaml
@@ -50,10 +53,15 @@ spec:
               valueFrom: {secretKeyRef: {name: ${PG_CLUSTER}-app, key: password}}
             - name: PGDATABASE
               valueFrom: {secretKeyRef: {name: ${PG_CLUSTER}-app, key: dbname}}
+            # Verify the server certificate chain and SAN hostname against
+            # CloudNativePG's cluster CA secret (<cluster>-ca).
             - name: PGSSLMODE
-              value: require
-            - name: GOMAXPROCS
-              valueFrom: {resourceFieldRef: {resource: limits.cpu}}
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /etc/pg-ca/ca.crt
+          # Go 1.26 automatically reads cgroup CPU limits for GOMAXPROCS; avoid
+          # resourceFieldRef which rounds fractional limits up and distorts
+          # client CPUUtilization reporting.
           resources:
             requests:
               cpu: ${CPU_REQUEST}
@@ -67,9 +75,15 @@ spec:
             capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: scenario, mountPath: /scenarios, readOnly: true}
+            - {name: pg-ca, mountPath: /etc/pg-ca, readOnly: true}
             - {name: out, mountPath: /out}
       volumes:
         - name: scenario
           configMap: {name: ${JOB_NAME}-scenario}
+        - name: pg-ca
+          secret:
+            secretName: ${PG_CLUSTER}-ca
+            items:
+              - {key: ca.crt, path: ca.crt}
         - name: out
           emptyDir: {}

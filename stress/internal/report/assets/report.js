@@ -16,6 +16,9 @@
   const runLabel = (r, i) => multi ? `#${i + 1} ${r.scenario}` : r.scenario; // raw: used as chart labels (Chart.js draws text on canvas)
   const runHTML = (r, i) => esc(runLabel(r, i));
   const secs = s => s >= 3600 ? `${fmt(s / 3600)} h` : s >= 60 ? `${fmt(s / 60)} min` : `${fmt(s, 0)} s`;
+  const maxWorkers = r => (r.stagePlan && r.stagePlan.length) ? Math.max(...r.stagePlan.map(s => s.workers)) : '–';
+  // Only shade stage bands in multi-run compare mode when every run shares the same stage plan.
+  const samePlan = !multi || runs.every(r => JSON.stringify(r.stagePlan || []) === JSON.stringify(runs[0].stagePlan || []));
 
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
   Chart.defaults.color = INK2;
@@ -25,7 +28,7 @@
   const r0 = runs[0];
   document.getElementById('subtitle').textContent = multi
     ? runs.map((r, i) => `#${i + 1}: ${r.scenario}, ${new Date(r.startedAt).toLocaleString()}`).join(' · ') // textContent: safe
-    : `${new Date(r0.startedAt).toLocaleString()} · ${secs(r0.durationSec)} · PostgreSQL ${r0.server.version || '?'} · ${r0.server.instances || '?'} instance(s) · stages: ${r0.stagePlan.map(s => s.workers).join(' → ')} workers`;
+    : `${new Date(r0.startedAt).toLocaleString()} · ${secs(r0.durationSec)} · PostgreSQL ${r0.server.version || '?'} · ${r0.server.instances || '?'} instance(s) · stages: ${(r0.stagePlan || []).map(s => s.workers).join(' → ')} workers`;
 
   if (!multi) {
     const o = r0.overall;
@@ -48,28 +51,30 @@
 
   table('overall', ['Run', 'Duration', 'PostgreSQL', 'Instances', 'Max workers', 'tx/s', 'p50 ms', 'p95 ms', 'p99 ms', 'p99.9 ms', 'Errors'],
     runs.map((r, i) => [sw(i) + runHTML(r, i), secs(r.durationSec), esc(r.server.version || '–'), r.server.instances || '–',
-      Math.max(...r.stagePlan.map(s => s.workers)), fmt(r.overall.tps, 0), fmt(r.overall.p50, 2), fmt(r.overall.p95, 2),
+      maxWorkers(r), fmt(r.overall.tps, 0), fmt(r.overall.p50, 2), fmt(r.overall.p95, 2),
       fmt(r.overall.p99, 2), fmt(r.overall.p999, 2), int(r.overall.errors)]));
 
   const stageRows = [];
-  runs.forEach((r, i) => r.stages.forEach(s => stageRows.push([
+  runs.forEach((r, i) => (r.stages || []).forEach(s => stageRows.push([
     (multi ? sw(i) + `#${i + 1} · ` : '') + `stage ${s.index + 1}`, s.workers, secs(s.durationSec), fmt(s.tps, 0),
     fmt(s.p50, 2), fmt(s.p95, 2), fmt(s.p99, 2), fmt(s.max, 1), int(s.errors)])));
   table('stages', ['Stage', 'Workers', 'Duration', 'tx/s', 'p50 ms', 'p95 ms', 'p99 ms', 'max ms', 'Errors'], stageRows);
 
   const stmtRows = [];
-  runs.forEach((r, i) => r.statements.forEach(s => stmtRows.push([
+  runs.forEach((r, i) => (r.statements || []).forEach(s => stmtRows.push([
     (multi ? sw(i) + `#${i + 1} · ` : '') + esc(s.name), int(s.count), fmt(s.tps, 0), fmt(s.mean, 2), fmt(s.p50, 2), fmt(s.p95, 2),
     fmt(s.p99, 2), fmt(s.p999, 2), fmt(s.max, 1), int(s.errors),
     s.errorsByCode ? Object.entries(s.errorsByCode).map(([k, v]) => `${esc(k)}: ${v}`).join(', ') : ''])));
   table('statements', ['Statement', 'Count', 'tx/s', 'mean ms', 'p50 ms', 'p95 ms', 'p99 ms', 'p99.9 ms', 'max ms', 'Errors', 'By code'], stmtRows);
 
   /* ---------- charts ---------- */
-  // Shaded stage bands (from run #1) with worker count labels.
+  // Shaded stage bands (from run #1) with worker count labels; omitted when
+  // comparing runs with different stage plans to avoid misleading boundaries.
   const stageBands = {
     id: 'stageBands',
     beforeDraw(chart) {
-      const series = r0.series; if (!series.length) return;
+      if (!samePlan) return;
+      const series = r0.series || []; if (!series.length) return;
       const { ctx, chartArea: a, scales: { x } } = chart;
       const bounds = [];
       let cur = null;
@@ -113,7 +118,7 @@
     });
   }
   const pts = (arr, tf, yf) => arr.map(b => ({ x: tf(b), y: yf(b) })).filter(p => p.y != null && !Number.isNaN(p.y));
-  const trimTail = s => { let n = s.length; while (n > 0 && s[n - 1].total.count === 0 && s[n - 1].total.errors === 0) n--; return s.slice(0, n); }; // drop empty buckets after workers stopped
+  const trimTail = s => { const a = s || []; let n = a.length; while (n > 0 && a[n - 1].total.count === 0 && a[n - 1].total.errors === 0) n--; return a.slice(0, n); }; // drop empty buckets after workers stopped
 
   // Throughput
   lineChart('c-tps', runs.map((r, i) => ({ label: runLabel(r, i), borderColor: color(i), data: pts(trimTail(r.series), b => b.t, b => b.total.count) })), 'tx/s', { digits: 0 });
@@ -130,14 +135,14 @@
   // Per-statement p99 bars (grouped by run)
   (function () {
     const el = document.getElementById('c-stmt');
-    const names = [...new Set(runs.flatMap(r => r.statements.map(s => s.name)))].slice(0, 8);
+    const names = [...new Set(runs.flatMap(r => (r.statements || []).map(s => s.name)))].slice(0, 8);
     new Chart(el, {
       type: 'bar',
       data: {
         labels: names,
         datasets: runs.map((r, i) => ({
           label: runLabel(r, i), backgroundColor: color(i), borderRadius: 4, borderSkipped: 'start', maxBarThickness: 36,
-          data: names.map(n => (r.statements.find(s => s.name === n) || {}).p99 ?? null),
+          data: names.map(n => ((r.statements || []).find(s => s.name === n) || {}).p99 ?? null),
         })),
       },
       options: {
@@ -155,7 +160,7 @@
   runs.forEach((r, i) => Object.entries(r.samplerErrors || {}).forEach(([k, v]) => notes.push(`${multi ? `#${i + 1} ` : ''}${esc(k)}: ${esc(v)}`)));
   const noteEl = document.getElementById('server-note');
   if (notes.length) { noteEl.className = 'warn'; noteEl.innerHTML = notes.map(n => `<div>${n}</div>`).join(''); }
-  else noteEl.textContent = `Sampled from pg_stat_* on the primary every ${multi ? 'few' : Math.max(1, (r0.samples[1]?.t ?? 5) - (r0.samples[0]?.t ?? 0))} seconds.`;
+  else noteEl.textContent = `Sampled from pg_stat_* on the primary every ${multi ? 'few' : Math.max(1, ((r0.samples || [])[1]?.t ?? 5) - ((r0.samples || [])[0]?.t ?? 0))} seconds.`;
 
   const S = r => r.samples || [];
   if (multi) {

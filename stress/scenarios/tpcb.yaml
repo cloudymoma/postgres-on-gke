@@ -1,8 +1,11 @@
 # Built-in pgbench-style TPC-B transaction (all writes go to the primary).
-# Ramp: find where tx/s flattens and p99 climbs.
+# Scale 100 (10M accounts, 100 branches, ~1.5 GB) prevents artificial row-lock
+# serialization on branches at 100-150 concurrent workers while fitting inside
+# shared_buffers (6 GB) to measure CPU, WAL, and synchronous-commit scaling.
+# For disk-I/O-bound testing (> shared_buffers), see scenarios/tpcb-io-heavy.yaml.
 name: tpcb-ramp
 prepare: tpcb
-scale: 10                 # 1M accounts, ~150 MB
+scale: 100
 stages:
   - {workers: 10,  duration: 60s}
   - {workers: 25,  duration: 60s}

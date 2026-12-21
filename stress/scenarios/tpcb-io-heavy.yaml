@@ -1,0 +1,29 @@
+# Disk-I/O-bound mixed OLTP workload exceeding shared_buffers (6 GB).
+# Scale 500 = 50M accounts (~7.5 GB table + ~1.1 GB PK index), forcing real
+# Hyperdisk Balanced random reads, PostgreSQL 18 AIO workers, WAL compression,
+# and checkpoint pacing under sustained concurrency.
+# NOTE: preparing scale 500 takes several minutes; size CPU=2 when running.
+name: tpcb-io-heavy
+prepare: tpcb
+scale: 500
+sample_interval: 5s
+statement_timeout: 30s
+stages:
+  - {workers: 25,  duration: 120s}
+  - {workers: 50,  duration: 120s}
+  - {workers: 100, duration: 120s}
+  - {workers: 150, duration: 120s}
+statements:
+  - name: point-read
+    weight: 80
+    target: ro
+    sql: SELECT abalance FROM pgstress.accounts WHERE aid = $1
+    args:
+      - {name: aid, type: int, min: 1, max_per_scale: 100000}
+  - name: balance-update
+    weight: 20
+    target: rw
+    sql: UPDATE pgstress.accounts SET abalance = abalance + $1 WHERE aid = $2
+    args:
+      - {name: delta, type: int, min: -5000, max: 5000}
+      - {name: aid,   type: int, min: 1, max_per_scale: 100000}
