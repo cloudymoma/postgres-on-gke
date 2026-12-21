@@ -1,9 +1,46 @@
+# Dedicated Hyperdisk Balanced StorageClasses for PostgreSQL data and WAL.
+# Without explicit provisioned-iops-on-create / provisioned-throughput-on-create,
+# GKE provisions the baseline floor (3,000 IOPS / 140 MiB/s), leaving most of
+# c4-highmem-4's 50,000 IOPS / 400 MiB/s VM-level I/O ceiling unused.
+#
+# Both classes use:
+#   - reclaimPolicy: Retain  so deleting a Cluster or PVC never destroys disks
+#     (manually prune orphaned PVs/disks after intentional decommissioning).
+#   - mountOptions: [noatime] to eliminate unnecessary inode access-time writes.
+#   - allowVolumeExpansion: true for online volume growth.
+#
+# Sizing note: combined data + WAL throughput (250 + 150 = 400 MiB/s) matches
+# the c4-highmem-4 VM limit; increase alongside MACHINE_TYPE when scaling up.
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: hyperdisk-balanced
+  name: hyperdisk-pg-data
 provisioner: pd.csi.storage.gke.io
-parameters:
-  type: hyperdisk-balanced
+reclaimPolicy: Retain
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true
+mountOptions:
+  - noatime
+parameters:
+  type: hyperdisk-balanced
+  csi.storage.k8s.io/fstype: ext4
+  # Data volume (default 100Gi -> Hyperdisk Balanced cap: 50,000 IOPS).
+  provisioned-iops-on-create: "20000"
+  provisioned-throughput-on-create: "250Mi"
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: hyperdisk-pg-wal
+provisioner: pd.csi.storage.gke.io
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+mountOptions:
+  - noatime
+parameters:
+  type: hyperdisk-balanced
+  csi.storage.k8s.io/fstype: ext4
+  # WAL volume (default 64Gi -> Hyperdisk Balanced cap: 32,000 IOPS).
+  provisioned-iops-on-create: "15000"
+  provisioned-throughput-on-create: "150Mi"
