@@ -79,6 +79,7 @@ create() {
       --workload-pool "${PROJECT_ID}.svc.id.goog" \
       --enable-ip-alias \
       --enable-dataplane-v2 \
+      --enable-l4-ilb-subsetting \
       --enable-shielded-nodes \
       --shielded-secure-boot \
       --shielded-integrity-monitoring \

@@ -38,8 +38,9 @@ resource "google_container_cluster" "pg" {
 
   # Dataplane V2 (eBPF) delivers lower pod networking overhead and native
   # Kubernetes NetworkPolicy enforcement without kube-proxy iptables chains.
-  datapath_provider     = "ADVANCED_DATAPATH"
-  enable_shielded_nodes = true
+  datapath_provider        = "ADVANCED_DATAPATH"
+  enable_l4_ilb_subsetting = true
+  enable_shielded_nodes    = true
 
   release_channel {
     channel = var.release_channel
