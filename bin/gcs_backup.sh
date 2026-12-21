@@ -72,13 +72,18 @@ EOF
     fi
   fi
 
-  # Barman retention pruning requires object deletion rights on the bucket.
+  # Barman retention pruning requires object deletion rights on the bucket,
+  # and barman-cloud-check-wal-archive requires storage.buckets.get (included
+  # in roles/storage.legacyBucketReader, NOT in roles/storage.objectAdmin).
   # For strict multi-cluster isolation, use a dedicated GSA/bucket per cluster
   # rather than sharing this GSA with non-production restore clusters.
-  echo "==> Granting objectAdmin on the bucket"
+  echo "==> Granting objectAdmin and legacyBucketReader on the bucket"
   gcloud storage buckets add-iam-policy-binding "gs://${GCS_BUCKET}" \
     --member "serviceAccount:${GSA_EMAIL}" \
     --role roles/storage.objectAdmin >/dev/null
+  gcloud storage buckets add-iam-policy-binding "gs://${GCS_BUCKET}" \
+    --member "serviceAccount:${GSA_EMAIL}" \
+    --role roles/storage.legacyBucketReader >/dev/null
 
   # CloudNativePG creates a Kubernetes SA named after the cluster; the
   # serviceAccountTemplate annotation in templates/pg.prod.yml links it to

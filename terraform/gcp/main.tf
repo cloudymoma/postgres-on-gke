@@ -230,6 +230,14 @@ resource "google_storage_bucket_iam_member" "backup_writer" {
   member = "serviceAccount:${google_service_account.pg_backup.email}"
 }
 
+# barman-cloud-check-wal-archive calls storage.buckets.get before archiving
+# WAL; roles/storage.objectAdmin alone lacks this permission and causes HTTP 403.
+resource "google_storage_bucket_iam_member" "backup_bucket_reader" {
+  bucket = google_storage_bucket.backups.name
+  role   = "roles/storage.legacyBucketReader"
+  member = "serviceAccount:${google_service_account.pg_backup.email}"
+}
+
 # Lets the cluster's Kubernetes SA (<namespace>/<cluster-name>) impersonate
 # the GSA — the other half is the annotation in templates/pg.prod.yml.
 resource "google_service_account_iam_member" "workload_identity" {
