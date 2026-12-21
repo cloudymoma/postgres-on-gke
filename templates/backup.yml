@@ -25,12 +25,13 @@ spec:
     googleCredentials:
       gkeEnvironment: true
     # zstd + parallel workers prevent WAL archiving from falling behind under
-    # high OLTP write throughput (single-threaded gzip stalls WAL flushing).
+    # high OLTP write throughput; data backups use lz4 (fastest algorithm in
+    # barman-cloud's data.compression enum: bzip2/gzip/lz4/snappy).
     wal:
       compression: zstd
       maxParallel: 4
     data:
-      compression: zstd
+      compression: lz4
       jobs: 4
 ---
 apiVersion: postgresql.cnpg.io/v1

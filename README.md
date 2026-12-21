@@ -38,9 +38,9 @@ load balancing, alerting, and load testing.
     (`method: any, number: 1, dataDurability: preferred`), builtin `C.UTF-8`
     locale, PG 18 AIO workers, `zstd` WAL compression, `pg_stat_statements`,
     and TCP keepalives tuned below GCP ILB's 600s idle timeout.
-  - **Backups**: continuous parallel `zstd` WAL archiving + daily base backups
-    to GCS via Workload Identity (Public Access Prevention + Object Versioning
-    + optional bucket retention policy).
+  - **Backups**: continuous parallel `zstd` WAL archiving + daily `lz4` base
+    backups to GCS via Workload Identity (Public Access Prevention + Object
+    Versioning + optional bucket retention policy).
   - **Networking**: regional internal TCP load balancers (`l4-regional-internal`,
     `externalTrafficPolicy: Local`) for read-write and read-only traffic, plus
     hardened PgBouncer with PDB and prepared-statement support.
