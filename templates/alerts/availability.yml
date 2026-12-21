@@ -1,22 +1,18 @@
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # Fires if fewer than ${PG_INSTANCES} Postgres instances are healthy/scrapable,
 # or if the entire cluster disappears from Managed Prometheus.
+# Note: Cloud Monitoring PromQL policies allow only a single condition, so both
+# checks are combined with `or`.
 displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): cluster availability degraded"
 userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
 severity: CRITICAL
 combiner: OR
 conditions:
-  - displayName: healthy instance count below desired (${PG_INSTANCES})
+  - displayName: healthy instance count below desired (${PG_INSTANCES}) or absent
     conditionPrometheusQueryLanguage:
       query: >-
-        count(cnpg_collector_up{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"} == 1) < ${PG_INSTANCES}
-      duration: 120s
-      evaluationInterval: 60s
-      disableMetricValidation: true
-  - displayName: no Postgres instance metrics reported
-    conditionPrometheusQueryLanguage:
-      query: >-
-        absent(cnpg_collector_up{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"})
+        (count(cnpg_collector_up{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"} == 1) < ${PG_INSTANCES})
+        or absent(cnpg_collector_up{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"})
       duration: 120s
       evaluationInterval: 60s
       disableMetricValidation: true

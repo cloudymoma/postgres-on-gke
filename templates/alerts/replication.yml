@@ -1,23 +1,18 @@
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # A replica is more than 5 minutes behind, or is in recovery without a WAL
-# receiver. Expressions from CloudNativePG's sample rules, scoped to GKE_CLUSTER.
+# receiver. Expressions from CloudNativePG's sample rules, combined into a
+# single PromQL condition (Cloud Monitoring rejects multi-condition PromQL policies).
 displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): replica lagging or not streaming"
 userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
 severity: WARNING
 combiner: OR
 conditions:
-  - displayName: replication lag above 300s
+  - displayName: replication lag above 300s or WAL receiver down
     conditionPrometheusQueryLanguage:
       query: >-
-        cnpg_pg_replication_lag{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"} > 300
-      duration: 300s
-      evaluationInterval: 60s
-      disableMetricValidation: true
-  - displayName: replica not receiving WAL
-    conditionPrometheusQueryLanguage:
-      query: >-
-        cnpg_pg_replication_in_recovery{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"}
-        > cnpg_pg_replication_is_wal_receiver_up{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"}
+        (cnpg_pg_replication_lag{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"} > 300)
+        or (cnpg_pg_replication_in_recovery{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"}
+        > cnpg_pg_replication_is_wal_receiver_up{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"})
       duration: 300s
       evaluationInterval: 60s
       disableMetricValidation: true
