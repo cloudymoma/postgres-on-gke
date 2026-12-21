@@ -9,7 +9,10 @@
 #   CERT_MANAGER_SHA256 / CNPG_SHA256 / BARMAN_PLUGIN_SHA256
 #       When set, verifies the downloaded manifest's SHA-256 digest before apply.
 #   OPERATOR_REPLICAS (default: 2)
-#       Replica count for cnpg-controller-manager and barman-cloud deployments.
+#       Replica count for cnpg-controller-manager (uses leader election while
+#       keeping all replicas Ready). barman-cloud stays at 1 replica because
+#       plugin-barman-cloud only binds its :9090 readiness listener on the
+#       elected leader, so standby replicas never pass the readiness probe.
 #
 # To upgrade: bump CNPG_VERSION / BARMAN_PLUGIN_VERSION / CERT_MANAGER_VERSION
 # in config.sh and run `install` again — the manifests apply idempotently.
@@ -82,7 +85,9 @@ install() {
     echo "    (cert-manager webhook not ready yet; retrying in 10s)"
     sleep 10
   done
-  kubectl -n cnpg-system scale deployment barman-cloud --replicas="$OPERATOR_REPLICAS"
+  # Keep barman-cloud at its upstream replica count (1): it only starts its
+  # :9090 gRPC/readiness listener after winning the leader lease, so a 2nd
+  # replica stays 0/1 Ready and causes rollout status to time out.
   kubectl -n cnpg-system rollout status deployment barman-cloud --timeout 180s
 
   echo "==> Done. Operator status:"

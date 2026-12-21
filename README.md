@@ -13,7 +13,7 @@ load balancing, alerting, and load testing.
 | Component | Version |
 |---|---|
 | CloudNativePG operator | 1.30.0 (2 HA replicas) |
-| Barman Cloud plugin (backups) | 0.14.0 (2 HA replicas) |
+| Barman Cloud plugin (backups) | 0.14.0 |
 | cert-manager (plugin prerequisite) | v1.21.1 |
 | PostgreSQL image | `ghcr.io/cloudnative-pg/postgresql:18.6` |
 
@@ -85,7 +85,7 @@ which is equivalent to:
 
 ```bash
 ./bin/gke.sh create           # regional GKE cluster (system pool + pg-nodes)
-./bin/cnpg.sh install         # cert-manager + CNPG operator (2x) + Barman plugin (2x)
+./bin/cnpg.sh install         # cert-manager + CNPG operator (2x HA) + Barman plugin
 ./bin/gcs_backup.sh setup     # GCS bucket (PAP + Versioning) + GSA + Workload Identity
 ./bin/pg.sh deploy prod       # Hyperdisk StorageClasses + ObjectStore + 3-instance Cluster
 ./bin/lb.sh deploy            # regional internal LBs (externalTrafficPolicy: Local)
