@@ -1,6 +1,10 @@
 # PgBouncer connection pooler in front of the primary (read-write).
 # Applications connect to ${PG_CLUSTER}-pooler-rw:5432 instead of the
 # cluster service when they need many short-lived connections.
+#
+# Because database nodes are tainted (dedicated=postgres:NoSchedule) and this
+# pooler has no toleration, PgBouncer pods schedule exclusively onto the
+# system node pool and never compete with PostgreSQL for CPU or RAM.
 apiVersion: postgresql.cnpg.io/v1
 kind: Pooler
 metadata:
@@ -16,10 +20,45 @@ spec:
     parameters:
       max_client_conn: "1000"
       default_pool_size: "50"
-  # Prefer different nodes so one node loss doesn't take out both poolers.
+      reserve_pool_size: "10"
+      reserve_pool_timeout: "3"
+      # Cap total server connections per pooler pod so 2 pods (<=160 conns)
+      # stay safely below Postgres max_connections (200) even across multiple
+      # users or databases.
+      max_db_connections: "80"
+      # Enable protocol-level named prepared statements in transaction mode
+      # (PgBouncer >= 1.21); avoids forcing drivers like pgx/JDBC to disable
+      # statement caching.
+      max_prepared_statements: "200"
+      query_wait_timeout: "30"
+      server_idle_timeout: "300"
+      server_lifetime: "3600"
+      # Keep server and client flows alive across GCP ILB's 600s idle timeout.
+      tcp_keepalive: "1"
+      tcp_keepidle: "180"
+      tcp_keepintvl: "30"
+      tcp_keepcnt: "3"
   template:
     spec:
-      containers: []
+      containers:
+        - name: pgbouncer
+          # Explicit requests/limits avoid BestEffort OOM eviction under load.
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      # Spread across zones and hosts so a single node or zone failure leaves
+      # pooling available.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -29,3 +68,15 @@ spec:
                 labelSelector:
                   matchLabels:
                     cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
+---
+# Ensure GKE node upgrades drain PgBouncer pods one at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ${PG_CLUSTER}-pooler-rw
+  namespace: ${NAMESPACE}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw

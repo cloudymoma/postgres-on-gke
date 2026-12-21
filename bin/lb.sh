@@ -12,9 +12,9 @@ source ./config.sh
 
 deploy() {
   render templates/lb.yml | kubectl apply -f -
-  echo "==> Waiting for internal IPs (up to ~2 min)..."
-  kubectl -n "$NAMESPACE" wait --for=jsonpath='{.status.loadBalancer.ingress}' \
-    "svc/${PG_CLUSTER}-lb-rw" --timeout 180s || true
+  echo "==> Waiting for internal LB IPs (up to ~3 min)..."
+  kubectl -n "$NAMESPACE" wait --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' \
+    "svc/${PG_CLUSTER}-lb-rw" "svc/${PG_CLUSTER}-lb-ro" --timeout 180s
   status
 }
 

@@ -1,14 +1,25 @@
-# Internal TCP load balancers for access from inside the VPC
-# (e.g. GCE VMs, other GKE clusters). Postgres is not exposed publicly.
+# Internal TCP load balancers for VPC-internal access (e.g., GCE VMs or other
+# GKE clusters). Postgres is never exposed on a public IP.
+#
+# Key settings:
+#   - loadBalancerClass: networking.gke.io/l4-regional-internal replaces the
+#     legacy networking.gke.io/load-balancer-type annotation.
+#   - externalTrafficPolicy: Local routes directly to nodes hosting matching
+#     pods, avoiding cross-zone kube-proxy SNAT hops, preserving client source
+#     IPs for pg_hba.conf rules, and ensuring failover health checks target
+#     only the active primary node.
+#   - Note: GCP Internal Passthrough NLB drops idle TCP flows after 10 minutes;
+#     templates/pg.prod.yml configures tcp_keepalives_idle=180 to keep pooled
+#     connections alive across the LB.
 apiVersion: v1
 kind: Service
 metadata:
   name: ${PG_CLUSTER}-lb-rw
   namespace: ${NAMESPACE}
-  annotations:
-    networking.gke.io/load-balancer-type: "Internal"
 spec:
   type: LoadBalancer
+  loadBalancerClass: networking.gke.io/l4-regional-internal
+  externalTrafficPolicy: Local
   selector:
     cnpg.io/cluster: ${PG_CLUSTER}
     cnpg.io/instanceRole: primary
@@ -22,10 +33,10 @@ kind: Service
 metadata:
   name: ${PG_CLUSTER}-lb-ro
   namespace: ${NAMESPACE}
-  annotations:
-    networking.gke.io/load-balancer-type: "Internal"
 spec:
   type: LoadBalancer
+  loadBalancerClass: networking.gke.io/l4-regional-internal
+  externalTrafficPolicy: Local
   selector:
     cnpg.io/cluster: ${PG_CLUSTER}
     cnpg.io/instanceRole: replica
@@ -33,3 +44,5 @@ spec:
     - name: postgres
       port: 5432
       targetPort: 5432
+# Optional: if VPC-external clients need PgBouncer pooling (after ./bin/pg.sh pooler),
+# add a matching internal LB selecting cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw.
