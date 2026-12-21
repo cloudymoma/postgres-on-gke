@@ -3,6 +3,7 @@ package workload
 import (
 	"math"
 	"math/rand/v2"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -72,5 +73,26 @@ func TestCompileRejectsUnknownParam(t *testing.T) {
 	}}}
 	if _, err := Compile(sc); err == nil {
 		t.Fatal("expected error for unknown param")
+	}
+}
+
+func TestLoadShippedScenarios(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "scenarios", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) < 4 {
+		t.Fatalf("expected at least 4 shipped scenarios, found %v", files)
+	}
+	for _, f := range files {
+		sc, err := config.Load(f)
+		if err != nil {
+			t.Errorf("load %s: %v", f, err)
+			continue
+		}
+		stmts, err := Compile(sc)
+		if err != nil || len(stmts) == 0 {
+			t.Errorf("compile %s: stmts=%d err=%v", f, len(stmts), err)
+		}
 	}
 }
