@@ -2,8 +2,51 @@
 # ${PG_CLUSTER}. Uncomment recoveryTarget to restore to a moment in time
 # instead of the latest available WAL.
 #
-# Before applying, grant the new cluster's service account access to GCS:
-#   PG_CLUSTER=${PG_CLUSTER}-restored ./bin/gcs_backup.sh setup
+# Before applying:
+#   1. Scale the database node pool so the restored cluster has dedicated nodes:
+#        ./bin/gke.sh scale 2
+#   2. Grant the restored cluster's Kubernetes SA Workload Identity access:
+#        PG_CLUSTER=${PG_CLUSTER}-restored ./bin/gcs_backup.sh setup
+#   3. Ensure storage.size below is >= the source cluster's current data size!
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: pg-high-priority
+value: 1000000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "High priority class for production PostgreSQL instances to prevent preemption under node pressure."
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${PG_CLUSTER}-restored-custom-queries
+  namespace: ${NAMESPACE}
+  labels:
+    cnpg.io/reload: ""
+data:
+  queries: |
+    pg_xid:
+      query: |
+        SELECT datname, age(datfrozenxid) AS age
+        FROM pg_database
+        WHERE datallowconn
+      metrics:
+        - datname:
+            usage: "LABEL"
+            description: "Database name"
+        - age:
+            usage: "GAUGE"
+            description: "Age of datfrozenxid in transactions (wraparound limit is 2^31)"
+    pg_timeline:
+      query: |
+        SELECT timeline_id AS id
+        FROM pg_control_checkpoint()
+      metrics:
+        - id:
+            usage: "GAUGE"
+            description: "Current PostgreSQL timeline ID (increments on failover/switchover)"
+---
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -12,10 +55,8 @@ metadata:
 spec:
   instances: 3
   imageName: ${PG_IMAGE}
+  priorityClassName: pg-high-priority
   primaryUpdateStrategy: unsupervised
-  # Rolling updates end with a switchover to an already-updated replica rather
-  # than restarting the primary in place (CloudNativePG's default). Note: an
-  # update may then not change imageName and postgresql.parameters together.
   primaryUpdateMethod: switchover
 
   # Workload Identity: pods run as the K8s SA named after the cluster;
@@ -25,48 +66,87 @@ spec:
       annotations:
         iam.gke.io/gcp-service-account: ${GSA_EMAIL}
 
-  # One pod per physical GKE node (host exclusivity) + even spread across zones.
+  # Match production placement: dedicated DB pool, 1 pod per node, 1 per zone.
   affinity:
     enablePodAntiAffinity: true
     topologyKey: kubernetes.io/hostname
     podAntiAffinityType: required
+    nodeSelector:
+      workload: postgres
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: postgres
+        effect: NoSchedule
 
   topologySpreadConstraints:
     - maxSkew: 1
       topologyKey: topology.kubernetes.io/zone
-      whenUnsatisfiable: ScheduleAnyway
+      whenUnsatisfiable: DoNotSchedule
       labelSelector:
         matchLabels:
           cnpg.io/cluster: ${PG_CLUSTER}-restored
+          cnpg.io/podRole: instance
 
-  # Sized to maximize c4-highmem-4 (4 vCPU, 31 GiB RAM). requests == limits
-  # reserves the full amount for Postgres. The pod is still "Burstable", not
-  # "Guaranteed": the Barman plugin sidecar is deliberately left without limits
-  # so WAL archiving and base backups are never throttled or OOM-killed.
+  # Keep resources and PostgreSQL parameters aligned with templates/pg.prod.yml.
   resources:
     requests:
       cpu: "3"
-      memory: 24Gi
+      memory: 16Gi
+      hugepages-2Mi: 7Gi
     limits:
       cpu: "3"
-      memory: 24Gi
+      memory: 16Gi
+      hugepages-2Mi: 7Gi
 
   postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: preferred
+
     parameters:
-      # Memory configuration for 24Gi container limit:
-      shared_buffers: 6GB                  # 25% of RAM
-      effective_cache_size: 18GB           # 75% of RAM (informs query planner of OS cache)
-      work_mem: 32MB                       # Per sort/hash node (a single query may allocate several nodes)
-      maintenance_work_mem: 1GB            # Accelerates VACUUM, CREATE INDEX, and restore
-      wal_buffers: 16MB                    # Max standard WAL buffer to prevent write stalls
-      checkpoint_completion_target: "0.9"  # Smooths out disk I/O on Hyperdisk Balanced
-      random_page_cost: "1.1"              # Optimized for SSD/Hyperdisk low-latency reads
+      shared_buffers: "6GB"
+      huge_pages: "on"
+      effective_cache_size: "18GB"
+      work_mem: "16MB"
+      maintenance_work_mem: "1GB"
+      autovacuum_work_mem: "256MB"
       max_connections: "200"
-      # HA replication slots are on by default; without a cap, a replica that
-      # is down for hours makes the primary keep WAL until the 20Gi WAL volume
-      # fills and Postgres stops. Past the cap, the replica has to catch up
-      # from the WAL archive in GCS instead.
-      max_slot_wal_keep_size: "10GB"
+      wal_buffers: "32MB"
+      min_wal_size: "4GB"
+      max_wal_size: "16GB"
+      checkpoint_timeout: "15min"
+      checkpoint_completion_target: "0.9"
+      wal_compression: "zstd"
+      io_method: "worker"
+      io_workers: "4"
+      effective_io_concurrency: "64"
+      random_page_cost: "1.1"
+      max_slot_wal_keep_size: "20GB"
+      tcp_keepalives_idle: "180"
+      tcp_keepalives_interval: "30"
+      tcp_keepalives_count: "3"
+      idle_in_transaction_session_timeout: "60s"
+      lock_timeout: "10s"
+      autovacuum_max_workers: "4"
+      autovacuum_naptime: "15s"
+      autovacuum_vacuum_scale_factor: "0.02"
+      autovacuum_analyze_scale_factor: "0.01"
+      autovacuum_vacuum_cost_limit: "1000"
+      pg_stat_statements.max: "10000"
+      pg_stat_statements.track: "all"
+      track_io_timing: "on"
+      log_checkpoints: "on"
+      log_lock_waits: "on"
+      log_temp_files: "0"
+      log_autovacuum_min_duration: "250ms"
+      log_min_duration_statement: "200ms"
+
+  monitoring:
+    customQueriesConfigMap:
+      - name: ${PG_CLUSTER}-restored-custom-queries
+        key: queries
 
   bootstrap:
     recovery:
@@ -83,7 +163,7 @@ spec:
           serverName: ${PG_CLUSTER}
 
   # Re-enable WAL archiving for the restored cluster (it archives under its
-  # own serverName, so it does not overwrite the origin's backups).
+  # own serverName prefix, so it does not overwrite the origin's backups).
   plugins:
     - name: barman-cloud.cloudnative-pg.io
       isWALArchiver: true
@@ -92,7 +172,24 @@ spec:
 
   storage:
     size: 100Gi
-    storageClass: hyperdisk-balanced
+    storageClass: hyperdisk-pg-data
   walStorage:
-    size: 20Gi
-    storageClass: hyperdisk-balanced
+    size: 64Gi
+    storageClass: hyperdisk-pg-wal
+---
+# Schedule daily base backups for the restored cluster as well; archiving WAL
+# without taking a base backup would accumulate un-restorable WAL in GCS.
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: ${PG_CLUSTER}-restored-daily
+  namespace: ${NAMESPACE}
+spec:
+  schedule: "0 0 7 * * *"
+  immediate: true
+  backupOwnerReference: self
+  cluster:
+    name: ${PG_CLUSTER}-restored
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io

@@ -1,11 +1,53 @@
-# Production profile: 1 primary + 2 streaming replicas, one per zone,
-# continuous WAL archiving and base backups to GCS via the Barman Cloud
-# plugin (requires ./bin/gcs_backup.sh setup + templates/backup.yml).
+# Production profile: 1 primary + 2 streaming replicas spread across 3 zones,
+# quorum synchronous replication (preferred), continuous WAL archiving and
+# daily base backups to GCS via the Barman Cloud plugin
+# (requires ./bin/gcs_backup.sh setup + templates/backup.yml).
 #
 # Scaling:
 #   - reads:    bump `instances` (or ./bin/pg.sh scale <n>)
 #   - vertical: edit resources/storage below and re-apply; the operator
 #               rolls replicas first, then switches over (primaryUpdateMethod).
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: pg-high-priority
+value: 1000000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "High priority class for production PostgreSQL instances to prevent preemption under node pressure."
+---
+# Custom exporter queries loaded by CloudNativePG on port 9187.
+# Exposed with the cnpg_ prefix: cnpg_pg_xid_age and cnpg_pg_timeline_id.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${PG_CLUSTER}-custom-queries
+  namespace: ${NAMESPACE}
+  labels:
+    cnpg.io/reload: ""
+data:
+  queries: |
+    pg_xid:
+      query: |
+        SELECT datname, age(datfrozenxid) AS age
+        FROM pg_database
+        WHERE datallowconn
+      metrics:
+        - datname:
+            usage: "LABEL"
+            description: "Database name"
+        - age:
+            usage: "GAUGE"
+            description: "Age of datfrozenxid in transactions (wraparound limit is 2^31)"
+    pg_timeline:
+      query: |
+        SELECT timeline_id AS id
+        FROM pg_control_checkpoint()
+      metrics:
+        - id:
+            usage: "GAUGE"
+            description: "Current PostgreSQL timeline ID (increments on failover/switchover)"
+---
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -14,11 +56,24 @@ metadata:
 spec:
   instances: 3
   imageName: ${PG_IMAGE}
+  priorityClassName: pg-high-priority
   primaryUpdateStrategy: unsupervised
   # Rolling updates end with a switchover to an already-updated replica rather
   # than restarting the primary in place (CloudNativePG's default). Note: an
   # update may then not change imageName and postgresql.parameters together.
   primaryUpdateMethod: switchover
+
+  # Initialize with PostgreSQL's builtin C.UTF-8 locale provider so future
+  # Debian/glibc upgrades in container images cannot silently corrupt B-Tree
+  # indexes.
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+      encoding: UTF8
+      dataChecksums: true
+      localeProvider: builtin
+      builtinLocale: C.UTF-8
 
   # Workload Identity: pods run as the K8s SA named after the cluster;
   # this annotation maps it to the GSA created by bin/gcs_backup.sh.
@@ -27,55 +82,129 @@ spec:
       annotations:
         iam.gke.io/gcp-service-account: ${GSA_EMAIL}
 
-  # One pod per physical GKE node (host exclusivity) + even spread across zones.
+  # Dedicated database node pool (tainted dedicated=postgres:NoSchedule),
+  # strict host exclusivity (1 Postgres pod per GKE node), and hard 1-per-zone
+  # spread across instance pods only (excludes init/recovery Job pods).
   affinity:
     enablePodAntiAffinity: true
     topologyKey: kubernetes.io/hostname
     podAntiAffinityType: required
+    nodeSelector:
+      workload: postgres
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: postgres
+        effect: NoSchedule
 
   topologySpreadConstraints:
     - maxSkew: 1
       topologyKey: topology.kubernetes.io/zone
-      whenUnsatisfiable: ScheduleAnyway
+      whenUnsatisfiable: DoNotSchedule
       labelSelector:
         matchLabels:
           cnpg.io/cluster: ${PG_CLUSTER}
+          cnpg.io/podRole: instance
 
-  # Sized to maximize c4-highmem-4 (4 vCPU, 31 GiB RAM). requests == limits
-  # reserves the full amount for Postgres. The pod is still "Burstable", not
-  # "Guaranteed": the Barman plugin sidecar is deliberately left without limits
-  # so WAL archiving and base backups are never throttled or OOM-killed.
+  # Sized for dedicated c4-highmem-4 nodes (4 vCPU / ~3920m allocatable, 31 GiB
+  # RAM / ~27.1 GiB allocatable -> 20.1 GiB regular + 7 GiB 2MiB HugePages).
+  # Paired with bounded Barman sidecar resources in templates/backup.yml
+  # (300m CPU, 1Gi memory), every container has requests == limits (Guaranteed
+  # QoS). With GKE cpuManagerPolicy=static, Postgres receives 3 exclusive
+  # pinned vCPUs and 7Gi of pre-allocated 2MiB HugePages for shared_buffers.
   resources:
     requests:
       cpu: "3"
-      memory: 24Gi
+      memory: 16Gi
+      hugepages-2Mi: 7Gi
     limits:
       cpu: "3"
-      memory: 24Gi
+      memory: 16Gi
+      hugepages-2Mi: 7Gi
 
   postgresql:
+    # Quorum synchronous replication: commits wait for 1 standby in another
+    # zone (RPO=0 during healthy operation). dataDurability: preferred degrades
+    # to asynchronous writes if all standbys become unavailable so writes do not
+    # stall; set dataDurability: required for strict RPO=0 at the cost of write
+    # availability, or remove this block for pure async (lowest write latency).
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: preferred
+
     parameters:
-      # Memory configuration for 24Gi container limit:
-      shared_buffers: 6GB                  # 25% of RAM
-      effective_cache_size: 18GB           # 75% of RAM (informs query planner of OS cache)
-      work_mem: 32MB                       # Per sort/hash node (a single query may allocate several nodes)
-      maintenance_work_mem: 1GB            # Accelerates VACUUM, CREATE INDEX, and restore
-      wal_buffers: 16MB                    # Max standard WAL buffer to prevent write stalls
-      checkpoint_completion_target: "0.9"  # Smooths out disk I/O on Hyperdisk Balanced
-      random_page_cost: "1.1"              # Optimized for SSD/Hyperdisk low-latency reads
+      # Memory configuration (6GB shared_buffers backed by 7Gi hugepages-2Mi,
+      # leaving 16Gi regular memory for backends, work_mem, autovacuum, and
+      # OS page cache without risking cgroup OOM kills).
+      shared_buffers: "6GB"
+      huge_pages: "on"
+      effective_cache_size: "18GB"
+      work_mem: "16MB"                       # Per sort/hash node; pair with PgBouncer
+      maintenance_work_mem: "1GB"            # Accelerates CREATE INDEX and restore
+      autovacuum_work_mem: "256MB"           # Caps 4 workers to ~1GB instead of 4x maintenance_work_mem
       max_connections: "200"
-      # HA replication slots are on by default; without a cap, a replica that
-      # is down for hours makes the primary keep WAL until the 20Gi WAL volume
-      # fills and Postgres stops. Past the cap, the replica has to catch up
-      # from the WAL archive in GCS instead.
-      max_slot_wal_keep_size: "10GB"
+
+      # WAL and checkpoint tuning: large max_wal_size prevents frequent forced
+      # checkpoints and full-page-write (FPW) storms under sustained OLTP writes.
+      wal_buffers: "32MB"
+      min_wal_size: "4GB"
+      max_wal_size: "16GB"
+      checkpoint_timeout: "15min"
+      checkpoint_completion_target: "0.9"
+      wal_compression: "zstd"                # Cuts WAL disk I/O, replication traffic, and GCS footprint
+
+      # PostgreSQL 18 Asynchronous I/O and Hyperdisk Balanced planner tuning.
+      # GKE's default seccomp profile blocks io_uring_setup, so use AIO workers.
+      io_method: "worker"
+      io_workers: "4"
+      effective_io_concurrency: "64"
+      random_page_cost: "1.1"
+
+      # HA replication slots are enabled by default; cap WAL retained for an
+      # offline replica so the 64Gi WAL volume cannot fill and halt the primary.
+      max_slot_wal_keep_size: "20GB"
+
+      # TCP keepalives must fire well below GCP Internal Passthrough NLB's
+      # fixed 10-minute (600s) idle connection timeout.
+      tcp_keepalives_idle: "180"
+      tcp_keepalives_interval: "30"
+      tcp_keepalives_count: "3"
+
+      # Guardrails against leaked transactions and lock piles.
+      idle_in_transaction_session_timeout: "60s"
+      lock_timeout: "10s"
+
+      # Aggressive OLTP autovacuum prevents table bloat and XID wraparound.
+      autovacuum_max_workers: "4"
+      autovacuum_naptime: "15s"
+      autovacuum_vacuum_scale_factor: "0.02"
+      autovacuum_analyze_scale_factor: "0.01"
+      autovacuum_vacuum_cost_limit: "1000"
+
+      # Observability & slow-query diagnostics. Setting pg_stat_statements.*
+      # causes CloudNativePG to inject pg_stat_statements into
+      # shared_preload_libraries automatically.
+      pg_stat_statements.max: "10000"
+      pg_stat_statements.track: "all"
+      track_io_timing: "on"
+      log_checkpoints: "on"
+      log_lock_waits: "on"
+      log_temp_files: "0"
+      log_autovacuum_min_duration: "250ms"
+      log_min_duration_statement: "200ms"
+
+  monitoring:
+    customQueriesConfigMap:
+      - name: ${PG_CLUSTER}-custom-queries
+        key: queries
 
   storage:
     size: 100Gi
-    storageClass: hyperdisk-balanced
+    storageClass: hyperdisk-pg-data
   walStorage:
-    size: 20Gi
-    storageClass: hyperdisk-balanced
+    size: 64Gi
+    storageClass: hyperdisk-pg-wal
 
   plugins:
     - name: barman-cloud.cloudnative-pg.io
