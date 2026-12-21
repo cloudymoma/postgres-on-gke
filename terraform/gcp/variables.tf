@@ -9,6 +9,12 @@ variable "region" {
   default     = "us-central1"
 }
 
+variable "node_locations" {
+  description = "Optional list of zones for regional node pools (e.g. [\"us-central1-a\", \"us-central1-b\", \"us-central1-c\"]) to pin zones or bypass zonal stockouts; empty lets GKE pick 3 zones"
+  type        = list(string)
+  default     = []
+}
+
 variable "backup_bucket_location" {
   description = "Optional GCS backup bucket location (e.g. NAM4 or US for dual-/multi-region DR); defaults to var.region"
   type        = string

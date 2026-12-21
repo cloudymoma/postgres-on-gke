@@ -83,9 +83,10 @@ resource "google_container_cluster" "pg" {
 # Isolated system node pool for kube-system, cert-manager, CNPG operator,
 # Barman Cloud controller, PgBouncer, and pgstress.
 resource "google_container_node_pool" "system_nodes" {
-  name     = "system-pool"
-  cluster  = google_container_cluster.pg.id
-  location = var.region
+  name           = "system-pool"
+  cluster        = google_container_cluster.pg.id
+  location       = var.region
+  node_locations = length(var.node_locations) > 0 ? var.node_locations : null
 
   node_count = var.system_nodes_per_zone
 
@@ -120,9 +121,10 @@ resource "google_container_node_pool" "system_nodes" {
 # 2MiB HugePages, THP disabled, and tuned dirty-page writeback sysctls.
 # Keep aligned with templates/gke-pg-node-config.yaml and config.sh PG_NODE_POOL.
 resource "google_container_node_pool" "pg_nodes" {
-  name     = "pg-nodes"
-  cluster  = google_container_cluster.pg.id
-  location = var.region
+  name           = "pg-nodes"
+  cluster        = google_container_cluster.pg.id
+  location       = var.region
+  node_locations = length(var.node_locations) > 0 ? var.node_locations : null
 
   # Per-zone count; a regional cluster spans 3 zones.
   node_count = var.nodes_per_zone

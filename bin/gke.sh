@@ -60,6 +60,11 @@ create() {
       --enable-managed-prometheus \
       "${MAINT_FLAGS[@]}"
   else
+    local loc_flags=()
+    if [[ -n "${NODE_LOCATIONS:-}" ]]; then
+      loc_flags=(--node-locations "$NODE_LOCATIONS")
+    fi
+
     # Create the regional cluster with an isolated default system pool for
     # kube-system, cert-manager, CNPG operator, Barman controller, PgBouncer,
     # and pgstress so non-database workloads never contend with PostgreSQL.
@@ -80,6 +85,7 @@ create() {
       --enable-managed-prometheus \
       --max-surge-upgrade 1 \
       --max-unavailable-upgrade 0 \
+      ${loc_flags[@]+"${loc_flags[@]}"} \
       "${MAINT_FLAGS[@]}"
 
     # Add the dedicated, tainted PostgreSQL node pool with static CPU manager,
@@ -102,7 +108,8 @@ create() {
       --enable-autorepair \
       --enable-autoupgrade \
       --max-surge-upgrade 1 \
-      --max-unavailable-upgrade 0
+      --max-unavailable-upgrade 0 \
+      ${loc_flags[@]+"${loc_flags[@]}"}
   fi
   credentials "$profile"
 }

@@ -5,6 +5,10 @@
 # --- GCP ---------------------------------------------------------------
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null)}"
 REGION="${REGION:-us-central1}"
+# Optional comma-separated zones for regional node pools (e.g.
+# us-central1-a,us-central1-b,us-central1-c) to pin zones or bypass a zonal
+# machine-type stockout. Empty lets GKE choose 3 zones in REGION.
+NODE_LOCATIONS="${NODE_LOCATIONS:-}"
 ZONE="${ZONE:-${REGION}-a}"                # used by the demo (zonal) cluster
 
 # --- GKE ---------------------------------------------------------------
