@@ -58,6 +58,15 @@ spec:
   priorityClassName: pg-high-priority
   primaryUpdateStrategy: unsupervised
   primaryUpdateMethod: switchover
+  smartShutdownTimeout: 15
+  stopDelay: 180
+
+  certificates:
+    serverAltDNSNames:
+      - ${PG_CLUSTER}-restored-pooler-rw
+      - ${PG_CLUSTER}-restored-pooler-rw.${NAMESPACE}
+      - ${PG_CLUSTER}-restored-pooler-rw.${NAMESPACE}.svc
+      - ${PG_CLUSTER}-restored-pooler-rw.${NAMESPACE}.svc.cluster.local
 
   # Workload Identity: pods run as the K8s SA named after the cluster;
   # this annotation maps it to the GSA created by bin/gcs_backup.sh.

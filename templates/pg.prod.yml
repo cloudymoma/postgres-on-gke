@@ -62,6 +62,20 @@ spec:
   # than restarting the primary in place (CloudNativePG's default). Note: an
   # update may then not change imageName and postgresql.parameters together.
   primaryUpdateMethod: switchover
+  # Keep smartShutdownTimeout short (15s vs CNPG's 180s default) so idle pooled
+  # connections (e.g. PgBouncer) cannot stall primary termination and delay
+  # failover promotion for 3 minutes before CNPG falls back to fast shutdown.
+  smartShutdownTimeout: 15
+  stopDelay: 180
+
+  # Add PgBouncer service hostnames to the server TLS certificate SANs so
+  # applications connecting via PgBouncer can also enforce sslmode=verify-full.
+  certificates:
+    serverAltDNSNames:
+      - ${PG_CLUSTER}-pooler-rw
+      - ${PG_CLUSTER}-pooler-rw.${NAMESPACE}
+      - ${PG_CLUSTER}-pooler-rw.${NAMESPACE}.svc
+      - ${PG_CLUSTER}-pooler-rw.${NAMESPACE}.svc.cluster.local
 
   # Initialize with PostgreSQL's builtin C.UTF-8 locale provider so future
   # Debian/glibc upgrades in container images cannot silently corrupt B-Tree
