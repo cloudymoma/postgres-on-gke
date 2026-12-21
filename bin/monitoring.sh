@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Metrics and alerting: Google Managed Prometheus scrapes the CloudNativePG
-# instance pods (templates/monitoring.yml) and Cloud Monitoring alert policies
-# (templates/alerts/*.yml, PromQL) watch them.
+# instance and PgBouncer pooler pods (templates/monitoring.yml) and Cloud
+# Monitoring alert policies (templates/alerts/*.yml, PromQL) watch them.
 #
 #   ./bin/monitoring.sh setup    # PodMonitoring + alert policies (idempotent)
 #   ./bin/monitoring.sh status
 #   ./bin/monitoring.sh clean    # delete this cluster's alert policies + PodMonitoring
 #
-# ALERT_EMAIL=you@example.com ./bin/monitoring.sh setup also creates (or
-# reuses) an email notification channel and attaches it to new policies.
+# ALERT_EMAIL=you@example.com ./bin/monitoring.sh setup creates (or reuses) an
+# email notification channel and attaches it to BOTH new and existing policies.
 # Without it, alerts only open incidents in the Cloud Monitoring console.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -33,32 +33,48 @@ email_channel() {
   echo "$ch"
 }
 
-# Names of this cluster's alert policies.
+# Names of this GKE + Postgres cluster's alert policies.
 cluster_policies() {
   gcloud monitoring policies list --project "$PROJECT_ID" \
-    --filter "userLabels.pg_cluster=\"${PG_CLUSTER}\" AND userLabels.pg_namespace=\"${NAMESPACE}\"" \
+    --filter "userLabels.gke_cluster=\"${GKE_CLUSTER}\" AND userLabels.pg_cluster=\"${PG_CLUSTER}\" AND userLabels.pg_namespace=\"${NAMESPACE}\"" \
     --format 'value(name)'
 }
 
 setup() {
-  echo "==> Applying PodMonitoring ${NAMESPACE}/${PG_CLUSTER}"
+  echo "==> Applying PodMonitoring for ${NAMESPACE}/${PG_CLUSTER} (instances + pooler)"
   render templates/monitoring.yml | kubectl apply -f -
 
+  local channel=""
   local channel_flag=()
   if [[ -n "$ALERT_EMAIL" ]]; then
-    channel_flag=(--notification-channels "$(email_channel)")
-    echo "==> Notifying ${ALERT_EMAIL} (${channel_flag[1]})"
+    channel=$(email_channel)
+    channel_flag=(--notification-channels "$channel")
+    echo "==> Notifying ${ALERT_EMAIL} (${channel})"
   fi
 
-  echo "==> Creating alert policies"
-  local existing f tmp dn
-  existing=$(gcloud monitoring policies list --project "$PROJECT_ID" --format 'value(displayName)')
+  echo "==> Creating / reconciling alert policies"
+  local tmp=""
+  trap 'rm -f "${tmp:-}"' EXIT
+
+  # Map existing policy displayName -> resource name (tab-separated) so we can
+  # idempotently attach ALERT_EMAIL to already-created policies on re-run.
+  local existing f dn existing_name
+  existing=$(gcloud monitoring policies list --project "$PROJECT_ID" \
+    --format 'value[separator="\t"](displayName,name)')
+
   for f in templates/alerts/*.yml; do
     tmp=$(mktemp)
     render "$f" >"$tmp"
     dn=$(sed -n 's/^displayName: "\(.*\)"$/\1/p' "$tmp")
-    if grep -Fxq "$dn" <<<"$existing"; then
-      echo "    exists:  ${dn}"
+    existing_name=$(awk -F '\t' -v target="$dn" '$1 == target { print $2; exit }' <<<"$existing")
+    if [[ -n "$existing_name" ]]; then
+      if [[ -n "$channel" ]]; then
+        gcloud monitoring policies update "$existing_name" --project "$PROJECT_ID" \
+          --add-notification-channels "$channel" >/dev/null
+        echo "    updated channel: ${dn}"
+      else
+        echo "    exists:  ${dn}"
+      fi
     else
       # ${arr[@]+...}: bash 3.2 treats an empty array as unbound under set -u.
       gcloud monitoring policies create --project "$PROJECT_ID" \
@@ -66,23 +82,25 @@ setup() {
       echo "    created: ${dn}"
     fi
     rm -f "$tmp"
+    tmp=""
   done
-  echo "==> Existing policies are left unchanged; run clean then setup to update them."
+  echo "==> Done. To change alert expressions on existing policies, run clean then setup."
 }
 
 status() {
-  kubectl -n "$NAMESPACE" get podmonitoring "$PG_CLUSTER"
+  kubectl -n "$NAMESPACE" get podmonitoring "$PG_CLUSTER" "${PG_CLUSTER}-pooler-rw"
   gcloud monitoring policies list --project "$PROJECT_ID" \
-    --filter "userLabels.pg_cluster=\"${PG_CLUSTER}\" AND userLabels.pg_namespace=\"${NAMESPACE}\"" \
+    --filter "userLabels.gke_cluster=\"${GKE_CLUSTER}\" AND userLabels.pg_cluster=\"${PG_CLUSTER}\" AND userLabels.pg_namespace=\"${NAMESPACE}\"" \
     --format 'table(displayName,severity,enabled)'
 }
 
 clean() {
   local p
-  for p in $(cluster_policies); do
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
     gcloud monitoring policies delete "$p" --project "$PROJECT_ID" --quiet
-  done
-  kubectl -n "$NAMESPACE" delete podmonitoring "$PG_CLUSTER" --ignore-not-found
+  done < <(cluster_policies)
+  kubectl -n "$NAMESPACE" delete podmonitoring "$PG_CLUSTER" "${PG_CLUSTER}-pooler-rw" --ignore-not-found
 }
 
 case "${1:-}" in

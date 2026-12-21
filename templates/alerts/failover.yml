@@ -1,0 +1,21 @@
+# Cloud Monitoring alert policy, created by bin/monitoring.sh.
+# Detects a primary failover or switchover via the custom timeline_id metric
+# defined in templates/pg.prod.yml.
+displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): primary failover or switchover detected"
+userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
+severity: WARNING
+combiner: OR
+conditions:
+  - displayName: PostgreSQL timeline incremented
+    conditionPrometheusQueryLanguage:
+      query: >-
+        max(changes(cnpg_pg_timeline_id{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"}[15m])) > 0
+      duration: 0s
+      evaluationInterval: 60s
+      disableMetricValidation: true
+documentation:
+  mimeType: text/markdown
+  content: >-
+    PostgreSQL advanced its timeline, indicating a failover or planned
+    switchover. Verify cluster health with `./bin/pg.sh status` and check
+    whether the promotion was expected (e.g., GKE maintenance or rolling update).

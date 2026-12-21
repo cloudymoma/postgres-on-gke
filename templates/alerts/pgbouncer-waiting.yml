@@ -1,0 +1,21 @@
+# Cloud Monitoring alert policy, created by bin/monitoring.sh.
+# Clients are queued waiting for a backend Postgres connection in PgBouncer.
+# Only evaluates when templates/pooler.yml is deployed.
+displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): PgBouncer clients waiting"
+userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
+severity: WARNING
+combiner: OR
+conditions:
+  - displayName: clients queued in PgBouncer for >5 min
+    conditionPrometheusQueryLanguage:
+      query: >-
+        sum by (pod, database) (cnpg_pgbouncer_pools_cl_waiting{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}-pooler-rw"}) > 0
+      duration: 300s
+      evaluationInterval: 60s
+      disableMetricValidation: true
+documentation:
+  mimeType: text/markdown
+  content: >-
+    Clients are waiting for server connections in PgBouncer. Check slow queries
+    and lock waits on the primary, or review `default_pool_size` and
+    `max_db_connections` in templates/pooler.yml.

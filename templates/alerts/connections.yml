@@ -1,0 +1,21 @@
+# Cloud Monitoring alert policy, created by bin/monitoring.sh.
+# Active + idle connections exceed 85% of max_connections on any instance.
+displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): connection pool near max_connections"
+userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
+severity: WARNING
+combiner: OR
+conditions:
+  - displayName: backends above 85% of max_connections
+    conditionPrometheusQueryLanguage:
+      query: >-
+        (sum by (pod) (cnpg_backends_total{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"})
+        / max by (pod) (cnpg_pg_settings_setting{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}",name="max_connections"})) > 0.85
+      duration: 300s
+      evaluationInterval: 60s
+      disableMetricValidation: true
+documentation:
+  mimeType: text/markdown
+  content: >-
+    A PostgreSQL instance is approaching `max_connections`. Route application
+    traffic through PgBouncer (`./bin/pg.sh pooler`) or inspect idle/leaked
+    sessions in `pg_stat_activity`.

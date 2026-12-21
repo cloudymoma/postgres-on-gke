@@ -1,0 +1,21 @@
+# Cloud Monitoring alert policy, created by bin/monitoring.sh.
+# Transaction ID age exceeds 1 billion (~50% of the 2^31 wraparound shutdown
+# limit). Metric comes from customQueriesConfigMap in templates/pg.prod.yml.
+displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): XID wraparound risk"
+userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
+severity: CRITICAL
+combiner: OR
+conditions:
+  - displayName: datfrozenxid age above 1,000,000,000
+    conditionPrometheusQueryLanguage:
+      query: >-
+        max by (pod, datname) (cnpg_pg_xid_age{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"}) > 1000000000
+      duration: 600s
+      evaluationInterval: 300s
+      disableMetricValidation: true
+documentation:
+  mimeType: text/markdown
+  content: >-
+    A database is approaching PostgreSQL's 2-billion transaction ID wraparound
+    limit. Check for long-running or idle-in-transaction sessions blocking
+    autovacuum, and inspect `pg_stat_progress_vacuum` and `pg_prepared_xacts`.

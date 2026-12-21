@@ -1,0 +1,28 @@
+# Cloud Monitoring alert policy, created by bin/monitoring.sh.
+# Fires if fewer than ${PG_INSTANCES} Postgres instances are healthy/scrapable,
+# or if the entire cluster disappears from Managed Prometheus.
+displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): cluster availability degraded"
+userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
+severity: CRITICAL
+combiner: OR
+conditions:
+  - displayName: healthy instance count below desired (${PG_INSTANCES})
+    conditionPrometheusQueryLanguage:
+      query: >-
+        count(cnpg_collector_up{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"} == 1) < ${PG_INSTANCES}
+      duration: 120s
+      evaluationInterval: 60s
+      disableMetricValidation: true
+  - displayName: no Postgres instance metrics reported
+    conditionPrometheusQueryLanguage:
+      query: >-
+        absent(cnpg_collector_up{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"})
+      duration: 120s
+      evaluationInterval: 60s
+      disableMetricValidation: true
+documentation:
+  mimeType: text/markdown
+  content: >-
+    One or more PostgreSQL instances are down or unreachable. Inspect
+    `./bin/pg.sh status`, pod events (`kubectl -n ${NAMESPACE} get events`),
+    and CNPG operator logs (`kubectl -n cnpg-system logs deploy/cnpg-controller-manager`).

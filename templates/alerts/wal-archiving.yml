@@ -1,16 +1,16 @@
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # If archiving to GCS keeps failing, WAL piles up until the WAL volume fills
 # and the primary stops. Expression from CloudNativePG's sample rules.
-displayName: "${PG_CLUSTER} (${NAMESPACE}): WAL archiving failing"
-userLabels: {pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
+displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): WAL archiving failing"
+userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
 severity: CRITICAL
 combiner: OR
 conditions:
   - displayName: last archive attempt failed
     conditionPrometheusQueryLanguage:
       query: >-
-        (cnpg_pg_stat_archiver_last_failed_time{namespace="${NAMESPACE}",job="${PG_CLUSTER}"}
-        - cnpg_pg_stat_archiver_last_archived_time{namespace="${NAMESPACE}",job="${PG_CLUSTER}"}) > 1
+        (cnpg_pg_stat_archiver_last_failed_time{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"}
+        - cnpg_pg_stat_archiver_last_archived_time{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}"}) > 1
       duration: 300s
       evaluationInterval: 60s
       disableMetricValidation: true
