@@ -148,10 +148,14 @@ create() {
       --enable-managed-prometheus \
       "${MAINT_FLAGS[@]}"
   else
+    validate_kms_key BOOT_DISK_KMS_KEY "$BOOT_DISK_KMS_KEY"
     ensure_node_sa
-    local loc_flags=() net_flags=() auth_flags=()
+    local loc_flags=() net_flags=() auth_flags=() kms_flags=()
     if [[ -n "${NODE_LOCATIONS:-}" ]]; then
       loc_flags=(--node-locations "$NODE_LOCATIONS")
+    fi
+    if [[ -n "${BOOT_DISK_KMS_KEY:-}" ]]; then
+      kms_flags=(--boot-disk-kms-key "$BOOT_DISK_KMS_KEY")
     fi
     if [[ "${PRIVATE_NODES}" == "1" ]]; then
       ensure_network
@@ -194,6 +198,7 @@ create() {
       --enable-managed-prometheus \
       --max-surge-upgrade 1 \
       --max-unavailable-upgrade 0 \
+      ${kms_flags[@]+"${kms_flags[@]}"} \
       ${net_flags[@]+"${net_flags[@]}"} \
       ${auth_flags[@]+"${auth_flags[@]}"} \
       ${loc_flags[@]+"${loc_flags[@]}"} \
@@ -222,6 +227,7 @@ create() {
       --enable-autoupgrade \
       --max-surge-upgrade 1 \
       --max-unavailable-upgrade 0 \
+      ${kms_flags[@]+"${kms_flags[@]}"} \
       ${loc_flags[@]+"${loc_flags[@]}"}
   fi
   credentials "$profile"

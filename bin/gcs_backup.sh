@@ -12,6 +12,10 @@
 #   GCS_RETENTION_DAYS  If set (>0), applies a GCS bucket retention policy so
 #                       even a compromised identity holding objectAdmin cannot
 #                       permanently delete recent objects or noncurrent versions.
+#   GCS_KMS_KEY         Optional Cloud KMS CryptoKey full resource ID for CMEK
+#                       (location must match GCS_LOCATION; requires granting
+#                       roles/cloudkms.cryptoKeyEncrypterDecrypter to the Cloud
+#                       Storage Service Agent service-<PROJECT_NUMBER>@gs-project-accounts.iam.gserviceaccount.com).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=../config.sh
@@ -22,14 +26,20 @@ GCS_LOCATION="${GCS_LOCATION:-$REGION}"
 GCS_RETENTION_DAYS="${GCS_RETENTION_DAYS:-0}"
 
 setup() {
+  validate_kms_key GCS_KMS_KEY "$GCS_KMS_KEY"
   local err lc_tmp=""
+  local kms_flags=()
+  if [[ -n "${GCS_KMS_KEY:-}" ]]; then
+    kms_flags=(--default-encryption-key "$GCS_KMS_KEY")
+  fi
   trap 'rm -f "${lc_tmp:-}"' EXIT
 
   echo "==> Creating bucket gs://${GCS_BUCKET} (location: ${GCS_LOCATION})"
   if ! err=$(gcloud storage buckets create "gs://${GCS_BUCKET}" \
       --project "$PROJECT_ID" --location "$GCS_LOCATION" \
       --uniform-bucket-level-access \
-      --public-access-prevention 2>&1); then
+      --public-access-prevention \
+      ${kms_flags[@]+"${kms_flags[@]}"} 2>&1); then
     if grep -qiE 'already exists|HTTPError 409' <<<"$err"; then
       echo "    (bucket already exists)"
     else
@@ -45,7 +55,8 @@ setup() {
   gcloud storage buckets update "gs://${GCS_BUCKET}" \
     --project "$PROJECT_ID" \
     --public-access-prevention \
-    --versioning >/dev/null
+    --versioning \
+    ${kms_flags[@]+"${kms_flags[@]}"} >/dev/null
 
   if [[ "$GCS_RETENTION_DAYS" =~ ^[1-9][0-9]*$ ]]; then
     echo "==> Applying ${GCS_RETENTION_DAYS}d bucket retention policy on gs://${GCS_BUCKET}"

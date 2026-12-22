@@ -116,8 +116,9 @@ resource "google_container_cluster" "pg" {
   # Use the dedicated least-privilege node SA even for the temporary initial
   # pool so orgs that disable the Compute Engine default SA can bootstrap cleanly.
   node_config {
-    service_account = google_service_account.gke_nodes.email
-    oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
+    service_account   = google_service_account.gke_nodes.email
+    boot_disk_kms_key = var.boot_disk_kms_key
+    oauth_scopes      = ["https://www.googleapis.com/auth/cloud-platform"]
   }
 
   # Dataplane V2 (eBPF) delivers lower pod networking overhead and native
@@ -215,9 +216,10 @@ resource "google_container_node_pool" "system_nodes" {
   }
 
   node_config {
-    machine_type    = var.system_machine_type
-    disk_type       = "pd-balanced"
-    service_account = google_service_account.gke_nodes.email
+    machine_type      = var.system_machine_type
+    disk_type         = "pd-balanced"
+    service_account   = google_service_account.gke_nodes.email
+    boot_disk_kms_key = var.boot_disk_kms_key
 
     shielded_instance_config {
       enable_secure_boot          = true
@@ -255,9 +257,10 @@ resource "google_container_node_pool" "pg_nodes" {
   }
 
   node_config {
-    machine_type    = var.machine_type
-    disk_type       = var.boot_disk_type
-    service_account = google_service_account.gke_nodes.email
+    machine_type      = var.machine_type
+    disk_type         = var.boot_disk_type
+    service_account   = google_service_account.gke_nodes.email
+    boot_disk_kms_key = var.boot_disk_kms_key
 
     labels = {
       workload = "postgres"
@@ -314,6 +317,13 @@ resource "google_storage_bucket" "backups" {
 
   versioning {
     enabled = true
+  }
+
+  dynamic "encryption" {
+    for_each = var.backup_bucket_kms_key != null ? [1] : []
+    content {
+      default_kms_key_name = var.backup_bucket_kms_key
+    }
   }
 
   dynamic "retention_policy" {

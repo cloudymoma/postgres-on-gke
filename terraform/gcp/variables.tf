@@ -31,6 +31,26 @@ variable "backup_retention_days" {
   }
 }
 
+variable "boot_disk_kms_key" {
+  description = "Optional Cloud KMS CryptoKey full resource ID for GKE node boot disk CMEK (must match var.region; null uses Google-managed encryption)"
+  type        = string
+  default     = null
+  validation {
+    condition     = var.boot_disk_kms_key == null || can(regex("^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$", var.boot_disk_kms_key))
+    error_message = "boot_disk_kms_key must be null or a full Cloud KMS key ID (projects/<p>/locations/<loc>/keyRings/<ring>/cryptoKeys/<key>)."
+  }
+}
+
+variable "backup_bucket_kms_key" {
+  description = "Optional Cloud KMS CryptoKey full resource ID for GCS backup bucket CMEK (must match bucket location; null uses Google-managed encryption)"
+  type        = string
+  default     = null
+  validation {
+    condition     = var.backup_bucket_kms_key == null || can(regex("^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$", var.backup_bucket_kms_key))
+    error_message = "backup_bucket_kms_key must be null or a full Cloud KMS key ID (projects/<p>/locations/<loc>/keyRings/<ring>/cryptoKeys/<key>)."
+  }
+}
+
 variable "cluster_name" {
   description = "GKE cluster name"
   type        = string

@@ -20,6 +20,20 @@ ensure_namespace() {
   kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE"
 }
 
+# Render Hyperdisk StorageClasses, injecting disk-encryption-kms-key only when
+# DISK_KMS_KEY is set (pd.csi.storage.gke.io rejects empty CMEK parameter values).
+render_storageclasses() {
+  validate_kms_key DISK_KMS_KEY "$DISK_KMS_KEY"
+  if [[ -z "${DISK_KMS_KEY:-}" ]]; then
+    cat templates/storageclass.hyperdisk.yml
+  else
+    awk -v key="$DISK_KMS_KEY" '
+      { print }
+      /^  type: hyperdisk-balanced$/ { printf "  disk-encryption-kms-key: \"%s\"\n", key }
+    ' templates/storageclass.hyperdisk.yml
+  fi
+}
+
 deploy() {
   local profile="${1:?usage: pg.sh deploy <demo|prod>}"
   ensure_namespace
@@ -35,7 +49,7 @@ deploy() {
         echo "WARNING: no nodes labeled workload=postgres found; Postgres pods will remain Pending" >&2
         echo "         until the dedicated DB pool (${PG_NODE_POOL}) is created (./bin/gke.sh create)." >&2
       fi
-      kubectl apply -f templates/storageclass.hyperdisk.yml
+      render_storageclasses | kubectl apply -f -
       # ObjectStore must exist before the cluster starts archiving WAL to it.
       render templates/backup.yml | kubectl apply -f -
       render templates/pg.prod.yml | kubectl apply -f -

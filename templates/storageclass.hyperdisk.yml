@@ -11,6 +11,11 @@
 #
 # Sizing note: combined data + WAL throughput (250 + 150 = 400 MiB/s) matches
 # the c4-highmem-4 VM limit; increase alongside MACHINE_TYPE when scaling up.
+#
+# Optional CMEK: set DISK_KMS_KEY (projects/<p>/locations/<region>/keyRings/<r>/cryptoKeys/<k>)
+# before `./bin/pg.sh deploy prod` to inject `disk-encryption-kms-key` into both
+# classes. Requires granting `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the
+# key to the Compute Engine Service Agent (`service-<PROJECT_NUMBER>@compute-system.iam.gserviceaccount.com`).
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
