@@ -56,8 +56,11 @@ CPU=2 ./run.sh run scenarios/tpcb-io-heavy.yaml
 Options: `CPU=2 MEMORY=2Gi ./run.sh run …` sizes the load-generator pod
 (default `CPU=1` limit / `CPU_REQUEST=500m` request / `1Gi` RAM; lower
 `CPU_REQUEST=100m` on tightly packed single-pool demo clusters). `KEEP=1`
-leaves the Job and ConfigMap for inspection. `IMAGE_TAG` defaults to the
-current git short SHA (or `latest` outside git) for reproducible runs.
+leaves the Job and ConfigMap for inspection (clean them up later with
+`./run.sh clean`). `IMAGE_TAG` defaults to the current git short SHA (or
+`latest` outside git) for reproducible runs. The container runs as numeric
+UID/GID `65532` (`distroless/static-debian12:nonroot`, `readOnlyRootFilesystem: true`)
+to satisfy Kubernetes `runAsNonRoot` validation.
 
 On production clusters, database nodes are tainted (`dedicated=postgres:NoSchedule`),
 so `pgstress` runs cleanly on the isolated system pool without competing with
@@ -146,5 +149,8 @@ internal/engine/     pools, stage controller, worker goroutines
 internal/metrics/    HDR histograms, per-second series, summaries, results types
 internal/sampler/    pg_stat_* poller (partial-failure resilient, unit tested)
 internal/report/     results JSON -> HTML (Chart.js vendored, MIT)
-k8s/job.yaml         Job template rendered by run.sh
+k8s/job.yaml         Job template rendered by run.sh (verify-full TLS, numeric UID 65532)
+scenarios/           built-in workload definitions (tpcb, tpcb-io-heavy, read-heavy, custom-example)
+run.sh               build / grant / run / report / clean wrapper (FIFO log stream + EXIT cleanup)
+Dockerfile           multi-stage Go 1.26 -> distroless nonroot (65532:65532) image
 ```

@@ -91,11 +91,11 @@ make init_prod
 which is equivalent to:
 
 ```bash
-./bin/gke.sh create           # regional GKE cluster (system pool + pg-nodes)
-./bin/cnpg.sh install         # cert-manager + CNPG operator (2x HA) + Barman plugin
+./bin/gke.sh create           # regional GKE cluster (system pool + pg-nodes, L4 ILB subsetting)
+./bin/cnpg.sh install         # cert-manager + CNPG operator (2x HA) + Barman plugin (1 replica)
 ./bin/gcs_backup.sh setup     # GCS bucket (PAP + Versioning) + GSA + Workload Identity
 ./bin/pg.sh deploy prod       # Hyperdisk StorageClasses + ObjectStore + 3-instance Cluster
-./bin/lb.sh deploy            # regional internal LBs (externalTrafficPolicy: Local)
+./bin/lb.sh deploy            # regional internal LBs (Local policy, RFC 1918 source ranges)
 ./bin/monitoring.sh setup     # Managed Prometheus scraping + Cloud Monitoring alerts
 ```
 
@@ -118,7 +118,8 @@ enforces host anti-affinity (`kubernetes.io/hostname: required`), and requires
 balanced zone spread (`whenUnsatisfiable: DoNotSchedule` across `cnpg.io/podRole: instance`).
 To scale beyond 3 instances, scale the `pg-nodes` pool first (`./bin/gke.sh scale 2` = 6 DB nodes)
 so new instances land on dedicated nodes; `pg.sh scale` checks Ready DB nodes
-and refuses otherwise. Scaling down prompts for cluster-name confirmation.
+and refuses otherwise. Scaling down prompts for cluster-name confirmation
+(override with `FORCE_SCALE=1` in non-interactive automation).
 
 ### Scale up (vertical)
 
@@ -152,16 +153,19 @@ requests and limits, a `PodDisruptionBudget` (`minAvailable: 1`), zone spread,
 `max_prepared_statements: "200"`, `max_db_connections: "80"`, and TCP keepalives.
 `templates/pg.prod.yml` adds `<cluster>-pooler-rw*` to
 `spec.certificates.serverAltDNSNames`, so clients can connect through PgBouncer
-with `sslmode=verify-full` against the `<cluster>-ca` secret. Transaction
-pooling still means session state (`SET`, session advisory locks, `LISTEN`) is
-not reliable across transactions.
+with `sslmode=verify-full` against the `<cluster>-ca` secret. (If you add or
+change `serverAltDNSNames` on an existing cluster, delete `secret/<cluster>-server`
+to regenerate the certificate and run `kubectl -n pg rollout restart deploy/<cluster>-pooler-rw`
+so PgBouncer loads the updated cert.) Transaction pooling still means session
+state (`SET`, session advisory locks, `LISTEN`) is not reliable across transactions.
 
 ### Backups & point-in-time recovery
 
-WAL archiving uses parallel `zstd` (`maxParallel: 4`); the first base backup is
-taken right after deploy and then daily at 07:00 UTC, outside the maintenance
-window (`templates/backup.yml`, 30-day retention). The bucket enforces Public
-Access Prevention and keeps deleted objects for 35 more days (Object Versioning).
+WAL archiving uses parallel `zstd` (`maxParallel: 4`) and base backups use
+parallel `lz4` (`jobs: 4`); the first base backup is taken right after deploy
+and then daily at 07:00 UTC, outside the maintenance window
+(`templates/backup.yml`, 30-day retention). The bucket enforces Public Access
+Prevention and keeps deleted objects for 35 more days (Object Versioning).
 Set `GCS_LOCATION=NAM4` (or `US`) for dual-/multi-region DR and
 `GCS_RETENTION_DAYS=7` to block premature deletion even by `objectAdmin`. On demand:
 
@@ -211,7 +215,7 @@ Prometheus scrape both the CloudNativePG exporter (`:9187`) and PgBouncer
 | XID wraparound risk | critical | any database `age(datfrozenxid)` > 1,000,000,000 |
 | no base backup in 26h | error | the last successful base backup is older than 26h, or none exists |
 | volume over 80% | error | any data/WAL volume of an instance is > 80% full |
-| primary failover or switchover | warning | PostgreSQL `timeline_id` increments |
+| primary failover or switchover detected | warning | PostgreSQL `timeline_id` increments |
 | connection pool near max_connections | warning | backends > 85% of `max_connections` for 5 min |
 | replica lagging or not streaming | warning | lag > 5 min, or a replica has no WAL receiver |
 | PgBouncer clients waiting | warning | clients queued in PgBouncer for > 5 min |
@@ -233,12 +237,25 @@ kubectl -n pg delete pod "$primary"   # a replica is promoted in seconds
 
 ### Safe teardown
 
-Production teardown commands (`./bin/pg.sh destroy`, `./bin/gke.sh delete`,
-`make clean_prod`, `./bin/gcs_backup.sh clean`) require typing the resource name
-to confirm (override with `FORCE_DELETE=1` only in non-interactive automation).
+Production teardown commands (`./bin/pg.sh destroy`, `./bin/gke.sh delete` /
+`make clean_prod`, and `./bin/gcs_backup.sh clean`) require typing the resource
+name to confirm. `FORCE_DELETE=1` skips confirmation for `pg.sh destroy` and
+`gke.sh delete` in non-interactive automation (`gcs_backup.sh clean` always
+prompts to protect backups).
+
 Because `hyperdisk-pg-data` and `hyperdisk-pg-wal` use `reclaimPolicy: Retain`,
-deleting a `Cluster` keeps the underlying Hyperdisks intact until you manually
-delete their PersistentVolumes / disks.
+deleting a `Cluster` or running `make clean_prod` alone leaves the underlying
+Hyperdisk volumes, Cloud Monitoring alert policies, and GCS backups intact.
+For a complete billing-clean teardown, run in order:
+
+```bash
+./bin/lb.sh delete             # remove internal LBs and wait for GCP rules to clear
+./bin/monitoring.sh clean      # delete this cluster's 10 alert policies + PodMonitoring
+./bin/pg.sh destroy            # delete Cluster (also delete Pooler if deployed)
+# Manually delete retained PVs and underlying GCE Hyperdisk disks if unneeded
+make clean_prod                # delete GKE cluster (system + pg-nodes pools)
+./bin/gcs_backup.sh clean      # optional: permanently delete GCS bucket + backup GSA
+```
 
 ## Before production
 
@@ -289,11 +306,14 @@ See `stress/README.md`.
 `terraform/gcp/` creates the same GCP resources as `./bin/gke.sh create` +
 `./bin/gcs_backup.sh setup` (regional GKE cluster with Dataplane V2, L4 ILB
 subsetting, Shielded Nodes, `STABLE` channel, `system-pool` + tuned/tainted
-`pg-nodes`, hardened backup bucket with PAP/Versioning/optional retention, GSA,
-and Workload Identity binding). Keep its variables aligned with `config.sh`
-(`region`, `node_locations`, `cluster_name`, `release_channel`, `machine_type`,
-`boot_disk_type`, `pg_hugepage_size_2m`, `system_machine_type`, `pg_namespace`,
-`pg_cluster_name`, `maintenance_start/end`). Then continue with the scripts:
+`pg-nodes`, hardened backup bucket with PAP/Versioning/optional retention, GSA
+with `objectAdmin` + `legacyBucketReader`, and Workload Identity binding). Keep
+its variables aligned with `config.sh` (`region`, `node_locations`,
+`cluster_name`, `release_channel`, `machine_type`, `boot_disk_type`,
+`nodes_per_zone`, `pg_hugepage_size_2m`, `system_machine_type`,
+`system_nodes_per_zone`, `backup_bucket_location`, `backup_retention_days`,
+`pg_namespace`, `pg_cluster_name`, `maintenance_start/end`). Then continue with
+the scripts:
 
 ```bash
 cd terraform/gcp && terraform init && terraform apply -var project_id=<your-project> && cd ../..
@@ -315,20 +335,20 @@ config.sh              # single place for project, region, versions, pools, name
 bin/
   demo.sh              # one-command PoC (up / status / clean)
   gke.sh               # GKE cluster create (dual pool) / credentials / scale / maintenance / status / delete
-  cnpg.sh              # operator + backup plugin install (Server-Side Apply, HA replicas, optional SHA-256)
+  cnpg.sh              # operator (2x HA) + backup plugin (1 replica) install (SSA, optional SHA-256)
   pg.sh                # deploy / status / password / psql / scale / backup / pooler / destroy
   gcs_backup.sh        # GCS bucket (PAP + Versioning + optional retention) + Workload Identity setup
-  lb.sh                # regional internal TCP LBs (externalTrafficPolicy: Local)
+  lb.sh                # regional internal TCP LBs (Local traffic policy, RFC 1918 source ranges)
   monitoring.sh        # Managed Prometheus scraping + cluster-scoped Cloud Monitoring alert policies
 templates/
   gke-pg-node-config.yaml    # GKE kubelet static CPU manager + 2MiB HugePages + THP/sysctl tuning
   pg.demo.yml                # 1-instance Cluster
   pg.prod.yml                # 3-instance HA Cluster, Guaranteed QoS + HugePages + PG 18 tuning + sync repl
   storageclass.hyperdisk.yml # Separate Hyperdisk Balanced StorageClasses for data and WAL (Retain + noatime)
-  backup.yml                 # ObjectStore (GCS, parallel zstd, bounded sidecar) + daily ScheduledBackup
+  backup.yml                 # ObjectStore (GCS, parallel zstd WAL + lz4 data, bounded sidecar) + daily ScheduledBackup
   pg.restore.yml             # PITR: new cluster bootstrapped from GCS + its own ScheduledBackup
   pooler.yml                 # PgBouncer (bounded resources, PDB, zone spread, prepared statements)
-  lb.yml                     # regional internal TCP LBs (rw + ro, Local traffic policy)
+  lb.yml                     # regional internal TCP LBs (rw + ro, Local policy, RFC 1918 source ranges)
   monitoring.yml             # PodMonitoring (Managed Prometheus) for instance + PgBouncer pods
   alerts/                    # 10 cluster-scoped Cloud Monitoring alert policies (PromQL)
 terraform/gcp/               # optional IaC path matching the dual-pool GKE + GCS setup
