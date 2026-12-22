@@ -46,6 +46,94 @@ maintenance_flags() {
   )
 }
 
+# Create and bind the dedicated least-privilege GKE node service account.
+ensure_node_sa() {
+  local default_sa="${GKE_CLUSTER}-nodes@${PROJECT_ID}.iam.gserviceaccount.com"
+  if ! gcloud iam service-accounts describe "$NODE_SA_EMAIL" --project "$PROJECT_ID" >/dev/null 2>&1; then
+    if [[ "$NODE_SA_EMAIL" != "$default_sa" && "$NODE_SA_EMAIL" != "${NODE_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com" ]]; then
+      echo "ERROR: custom NODE_SA_EMAIL '${NODE_SA_EMAIL}' does not exist in ${PROJECT_ID}." >&2
+      exit 1
+    fi
+    echo "==> Creating least-privilege GKE node service account ${NODE_SA_EMAIL}"
+    gcloud iam service-accounts create "$NODE_SA_NAME" \
+      --project "$PROJECT_ID" \
+      --display-name "GKE nodes (${GKE_CLUSTER})" >/dev/null
+    # Wait for IAM eventual consistency before binding roles or creating nodes.
+    local attempt
+    for attempt in $(seq 1 15); do
+      gcloud iam service-accounts describe "$NODE_SA_EMAIL" --project "$PROJECT_ID" >/dev/null 2>&1 && break
+      (( attempt == 15 )) && { echo "ERROR: timed out waiting for ${NODE_SA_EMAIL}" >&2; exit 1; }
+      sleep 2
+    done
+  fi
+
+  echo "==> Ensuring least-privilege IAM roles on ${NODE_SA_EMAIL}"
+  local role attempt
+  for role in roles/container.defaultNodeServiceAccount roles/artifactregistry.reader; do
+    for attempt in 1 2 3; do
+      if gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+          --member "serviceAccount:${NODE_SA_EMAIL}" \
+          --role "$role" \
+          --condition=None >/dev/null 2>&1; then
+        break
+      fi
+      (( attempt == 3 )) && { echo "ERROR: failed to bind ${role} to ${NODE_SA_EMAIL}" >&2; exit 1; }
+      sleep 3
+    done
+  done
+}
+
+# Create dedicated custom-mode VPC, subnet (Private Google Access + secondary
+# Pod/Service ranges), Cloud Router/NAT for private node egress, and the
+# control-plane ingress firewall for CNPG (9443) and cert-manager (10250) webhooks.
+ensure_network() {
+  echo "==> Ensuring dedicated VPC ${VPC_NETWORK}, subnet ${VPC_SUBNET}, and Cloud NAT ${CLOUD_NAT}"
+  if ! gcloud compute networks describe "$VPC_NETWORK" --project "$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud compute networks create "$VPC_NETWORK" \
+      --project "$PROJECT_ID" \
+      --subnet-mode=custom >/dev/null
+  fi
+
+  if ! gcloud compute networks subnets describe "$VPC_SUBNET" --region "$REGION" --project "$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud compute networks subnets create "$VPC_SUBNET" \
+      --project "$PROJECT_ID" \
+      --network "$VPC_NETWORK" \
+      --region "$REGION" \
+      --range "$SUBNET_CIDR" \
+      --secondary-range "${PODS_RANGE_NAME}=${PODS_CIDR},${SERVICES_RANGE_NAME}=${SERVICES_CIDR}" \
+      --enable-private-ip-google-access >/dev/null
+  fi
+
+  if ! gcloud compute routers describe "$CLOUD_ROUTER" --region "$REGION" --project "$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud compute routers create "$CLOUD_ROUTER" \
+      --project "$PROJECT_ID" \
+      --network "$VPC_NETWORK" \
+      --region "$REGION" >/dev/null
+  fi
+
+  if ! gcloud compute routers nats describe "$CLOUD_NAT" --router "$CLOUD_ROUTER" --region "$REGION" --project "$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud compute routers nats create "$CLOUD_NAT" \
+      --project "$PROJECT_ID" \
+      --router "$CLOUD_ROUTER" \
+      --region "$REGION" \
+      --auto-allocate-nat-external-ips \
+      --nat-all-subnet-ip-ranges >/dev/null
+  fi
+
+  local fw_name="${GKE_CLUSTER}-master-webhooks"
+  if ! gcloud compute firewall-rules describe "$fw_name" --project "$PROJECT_ID" >/dev/null 2>&1; then
+    gcloud compute firewall-rules create "$fw_name" \
+      --project "$PROJECT_ID" \
+      --network "$VPC_NETWORK" \
+      --direction=INGRESS \
+      --action=ALLOW \
+      --rules=tcp:9443,tcp:10250 \
+      --source-ranges="$MASTER_IPV4_CIDR" \
+      --target-service-accounts="$NODE_SA_EMAIL" \
+      --description="Allow GKE control plane to reach CNPG (9443) and cert-manager (10250) admission webhooks" >/dev/null
+  fi
+}
+
 create() {
   local profile="${1:-prod}"
   maintenance_flags
@@ -60,15 +148,33 @@ create() {
       --enable-managed-prometheus \
       "${MAINT_FLAGS[@]}"
   else
-    local loc_flags=()
+    ensure_node_sa
+    local loc_flags=() net_flags=() auth_flags=()
     if [[ -n "${NODE_LOCATIONS:-}" ]]; then
       loc_flags=(--node-locations "$NODE_LOCATIONS")
+    fi
+    if [[ "${PRIVATE_NODES}" == "1" ]]; then
+      ensure_network
+      net_flags=(
+        --network "$VPC_NETWORK"
+        --subnetwork "$VPC_SUBNET"
+        --cluster-secondary-range-name "$PODS_RANGE_NAME"
+        --services-secondary-range-name "$SERVICES_RANGE_NAME"
+        --enable-private-nodes
+        --master-ipv4-cidr "$MASTER_IPV4_CIDR"
+      )
+    fi
+    if [[ -n "${MASTER_AUTHORIZED_CIDRS:-}" ]]; then
+      auth_flags=(
+        --enable-master-authorized-networks
+        --master-authorized-networks "$MASTER_AUTHORIZED_CIDRS"
+      )
     fi
 
     # Create the regional cluster with an isolated default system pool for
     # kube-system, cert-manager, CNPG operator, Barman controller, PgBouncer,
     # and pgstress so non-database workloads never contend with PostgreSQL.
-    echo "==> Creating regional GKE cluster ${GKE_CLUSTER} (system pool: ${SYSTEM_MACHINE_TYPE} x ${SYSTEM_NUM_NODES}/zone)"
+    echo "==> Creating regional GKE cluster ${GKE_CLUSTER} (system pool: ${SYSTEM_MACHINE_TYPE} x ${SYSTEM_NUM_NODES}/zone, private_nodes=${PRIVATE_NODES})"
     gcloud container clusters create "$GKE_CLUSTER" \
       --project "$PROJECT_ID" \
       --region "$REGION" \
@@ -76,6 +182,8 @@ create() {
       --machine-type "$SYSTEM_MACHINE_TYPE" \
       --disk-type pd-balanced \
       --num-nodes "$SYSTEM_NUM_NODES" \
+      --service-account "$NODE_SA_EMAIL" \
+      --scopes "https://www.googleapis.com/auth/cloud-platform" \
       --workload-pool "${PROJECT_ID}.svc.id.goog" \
       --enable-ip-alias \
       --enable-dataplane-v2 \
@@ -86,6 +194,8 @@ create() {
       --enable-managed-prometheus \
       --max-surge-upgrade 1 \
       --max-unavailable-upgrade 0 \
+      ${net_flags[@]+"${net_flags[@]}"} \
+      ${auth_flags[@]+"${auth_flags[@]}"} \
       ${loc_flags[@]+"${loc_flags[@]}"} \
       "${MAINT_FLAGS[@]}"
 
@@ -99,6 +209,8 @@ create() {
       --machine-type "$MACHINE_TYPE" \
       --disk-type "$BOOT_DISK_TYPE" \
       --num-nodes "$NUM_NODES" \
+      --service-account "$NODE_SA_EMAIL" \
+      --scopes "https://www.googleapis.com/auth/cloud-platform" \
       --node-labels "workload=postgres" \
       --node-taints "dedicated=postgres:NoSchedule" \
       --system-config-from-file "templates/gke-pg-node-config.yaml" \
@@ -172,6 +284,32 @@ delete() {
       [[ "$answer" == "$GKE_CLUSTER" ]] || { echo "aborted"; exit 1; }
     fi
     gcloud container clusters delete "$GKE_CLUSTER" --project "$PROJECT_ID" --region "$REGION" --quiet
+
+    # Clean up dedicated VPC/NAT/firewall resources created by ensure_network.
+    # Never delete the project's default VPC.
+    if [[ "${PRIVATE_NODES}" == "1" && "${VPC_NETWORK}" != "default" ]]; then
+      echo "==> Cleaning up dedicated network resources (${VPC_NETWORK})"
+      gcloud compute firewall-rules delete "${GKE_CLUSTER}-master-webhooks" --project "$PROJECT_ID" --quiet 2>/dev/null || true
+      gcloud compute routers nats delete "$CLOUD_NAT" --router "$CLOUD_ROUTER" --region "$REGION" --project "$PROJECT_ID" --quiet 2>/dev/null || true
+      gcloud compute routers delete "$CLOUD_ROUTER" --region "$REGION" --project "$PROJECT_ID" --quiet 2>/dev/null || true
+      gcloud compute networks subnets delete "$VPC_SUBNET" --region "$REGION" --project "$PROJECT_ID" --quiet 2>/dev/null || true
+      gcloud compute networks delete "$VPC_NETWORK" --project "$PROJECT_ID" --quiet 2>/dev/null || true
+    fi
+
+    # Clean up the repo-managed node SA and its IAM bindings (never delete a
+    # user-supplied custom NODE_SA_EMAIL).
+    local default_sa="${GKE_CLUSTER}-nodes@${PROJECT_ID}.iam.gserviceaccount.com"
+    if [[ "$NODE_SA_EMAIL" == "$default_sa" ]]; then
+      echo "==> Cleaning up managed node service account ${NODE_SA_EMAIL}"
+      local role
+      for role in roles/container.defaultNodeServiceAccount roles/artifactregistry.reader; do
+        gcloud projects remove-iam-policy-binding "$PROJECT_ID" \
+          --member "serviceAccount:${NODE_SA_EMAIL}" \
+          --role "$role" \
+          --condition=None >/dev/null 2>&1 || true
+      done
+      gcloud iam service-accounts delete "$NODE_SA_EMAIL" --project "$PROJECT_ID" --quiet 2>/dev/null || true
+    fi
   fi
 }
 

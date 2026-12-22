@@ -29,12 +29,96 @@ locals {
   maint_end_day     = local.maint_raw_diff > 0 ? "01" : "02"
 }
 
+# Dedicated least-privilege GKE node service account (replaces the Compute
+# Engine default SA on both system-pool and pg-nodes).
+resource "google_service_account" "gke_nodes" {
+  account_id   = "${var.cluster_name}-nodes"
+  display_name = "GKE nodes (${var.cluster_name})"
+}
+
+resource "google_project_iam_member" "gke_nodes_default" {
+  project = var.project_id
+  role    = "roles/container.defaultNodeServiceAccount"
+  member  = "serviceAccount:${google_service_account.gke_nodes.email}"
+}
+
+resource "google_project_iam_member" "gke_nodes_ar_reader" {
+  project = var.project_id
+  role    = "roles/artifactregistry.reader"
+  member  = "serviceAccount:${google_service_account.gke_nodes.email}"
+}
+
+# Dedicated custom-mode VPC, private subnet with Private Google Access, and
+# Cloud Router + Cloud NAT so private nodes can pull upstream container images.
+resource "google_compute_network" "pg" {
+  name                    = "${var.cluster_name}-vpc"
+  auto_create_subnetworks = false
+}
+
+resource "google_compute_subnetwork" "pg" {
+  name                     = "${var.cluster_name}-subnet"
+  region                   = var.region
+  network                  = google_compute_network.pg.id
+  ip_cidr_range            = var.subnet_cidr
+  private_ip_google_access = true
+
+  secondary_ip_range {
+    range_name    = "${var.cluster_name}-pods"
+    ip_cidr_range = var.pods_cidr
+  }
+
+  secondary_ip_range {
+    range_name    = "${var.cluster_name}-services"
+    ip_cidr_range = var.services_cidr
+  }
+}
+
+resource "google_compute_router" "pg" {
+  name    = "${var.cluster_name}-router"
+  region  = var.region
+  network = google_compute_network.pg.id
+}
+
+resource "google_compute_router_nat" "pg" {
+  name                               = "${var.cluster_name}-nat"
+  router                             = google_compute_router.pg.name
+  region                             = var.region
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
+}
+
+# Private GKE clusters only permit TCP 443 and 10250 from the master CIDR by
+# default; explicitly allow CNPG (9443) and cert-manager (10250) webhooks.
+resource "google_compute_firewall" "master_webhooks" {
+  name        = "${var.cluster_name}-master-webhooks"
+  network     = google_compute_network.pg.id
+  direction   = "INGRESS"
+  description = "Allow GKE control plane to reach CNPG (9443) and cert-manager (10250) admission webhooks"
+
+  source_ranges           = [var.master_ipv4_cidr_block]
+  target_service_accounts = [google_service_account.gke_nodes.email]
+
+  allow {
+    protocol = "tcp"
+    ports    = ["9443", "10250"]
+  }
+}
+
 resource "google_container_cluster" "pg" {
-  name     = var.cluster_name
-  location = var.region
+  name       = var.cluster_name
+  location   = var.region
+  network    = google_compute_network.pg.id
+  subnetwork = google_compute_subnetwork.pg.id
 
   initial_node_count       = 1
   remove_default_node_pool = true
+
+  # Use the dedicated least-privilege node SA even for the temporary initial
+  # pool so orgs that disable the Compute Engine default SA can bootstrap cleanly.
+  node_config {
+    service_account = google_service_account.gke_nodes.email
+    oauth_scopes    = ["https://www.googleapis.com/auth/cloud-platform"]
+  }
 
   # Dataplane V2 (eBPF) delivers lower pod networking overhead and native
   # Kubernetes NetworkPolicy enforcement without kube-proxy iptables chains.
@@ -50,7 +134,29 @@ resource "google_container_cluster" "pg" {
     workload_pool = "${var.project_id}.svc.id.goog"
   }
 
-  ip_allocation_policy {}
+  ip_allocation_policy {
+    cluster_secondary_range_name  = "${var.cluster_name}-pods"
+    services_secondary_range_name = "${var.cluster_name}-services"
+  }
+
+  private_cluster_config {
+    enable_private_nodes    = true
+    enable_private_endpoint = var.enable_private_endpoint
+    master_ipv4_cidr_block  = var.master_ipv4_cidr_block
+  }
+
+  dynamic "master_authorized_networks_config" {
+    for_each = length(var.master_authorized_cidr_blocks) > 0 ? [1] : []
+    content {
+      dynamic "cidr_blocks" {
+        for_each = var.master_authorized_cidr_blocks
+        content {
+          cidr_block   = cidr_blocks.value.cidr_block
+          display_name = cidr_blocks.value.display_name
+        }
+      }
+    }
+  }
 
   # Managed Prometheus collection, used by templates/monitoring.yml.
   monitoring_config {
@@ -72,6 +178,13 @@ resource "google_container_cluster" "pg" {
 
   # Blocks `terraform destroy`; set to false and apply first to tear down.
   deletion_protection = true
+
+  depends_on = [
+    google_project_iam_member.gke_nodes_default,
+    google_project_iam_member.gke_nodes_ar_reader,
+    google_compute_router_nat.pg,
+    google_compute_firewall.master_webhooks,
+  ]
 
   lifecycle {
     precondition {
@@ -102,8 +215,9 @@ resource "google_container_node_pool" "system_nodes" {
   }
 
   node_config {
-    machine_type = var.system_machine_type
-    disk_type    = "pd-balanced"
+    machine_type    = var.system_machine_type
+    disk_type       = "pd-balanced"
+    service_account = google_service_account.gke_nodes.email
 
     shielded_instance_config {
       enable_secure_boot          = true
@@ -141,8 +255,9 @@ resource "google_container_node_pool" "pg_nodes" {
   }
 
   node_config {
-    machine_type = var.machine_type
-    disk_type    = var.boot_disk_type
+    machine_type    = var.machine_type
+    disk_type       = var.boot_disk_type
+    service_account = google_service_account.gke_nodes.email
 
     labels = {
       workload = "postgres"

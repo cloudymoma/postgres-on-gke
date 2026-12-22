@@ -14,6 +14,28 @@ ZONE="${ZONE:-${REGION}-a}"                # used by the demo (zonal) cluster
 # --- GKE ---------------------------------------------------------------
 GKE_CLUSTER="${GKE_CLUSTER:-pg-gke}"
 GKE_RELEASE_CHANNEL="${GKE_RELEASE_CHANNEL:-stable}"
+# Dedicated least-privilege node service account (replaces the Compute Engine
+# default SA on both system-pool and pg-nodes).
+NODE_SA_NAME="${NODE_SA_NAME:-${GKE_CLUSTER}-nodes}"
+NODE_SA_EMAIL="${NODE_SA_EMAIL:-${NODE_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com}"
+# Dedicated custom VPC + Private GKE Nodes + Cloud NAT (production default).
+# Set PRIVATE_NODES=0 to fall back to public nodes on the default VPC.
+PRIVATE_NODES="${PRIVATE_NODES:-1}"
+VPC_NETWORK="${VPC_NETWORK:-${GKE_CLUSTER}-vpc}"
+VPC_SUBNET="${VPC_SUBNET:-${GKE_CLUSTER}-subnet}"
+SUBNET_CIDR="${SUBNET_CIDR:-10.20.0.0/20}"
+PODS_RANGE_NAME="${PODS_RANGE_NAME:-${GKE_CLUSTER}-pods}"
+PODS_CIDR="${PODS_CIDR:-10.21.0.0/16}"
+SERVICES_RANGE_NAME="${SERVICES_RANGE_NAME:-${GKE_CLUSTER}-services}"
+SERVICES_CIDR="${SERVICES_CIDR:-10.22.0.0/20}"
+MASTER_IPV4_CIDR="${MASTER_IPV4_CIDR:-172.16.0.0/28}"
+CLOUD_ROUTER="${CLOUD_ROUTER:-${GKE_CLUSTER}-router}"
+CLOUD_NAT="${CLOUD_NAT:-${GKE_CLUSTER}-nat}"
+# Optional comma-separated CIDRs allowed to reach the GKE control plane public
+# endpoint (e.g. "203.0.113.10/32,198.51.100.0/24"). Empty leaves the control
+# plane endpoint reachable to authenticated kubectl clients while worker nodes
+# remain private.
+MASTER_AUTHORIZED_CIDRS="${MASTER_AUTHORIZED_CIDRS:-}"
 # Dedicated PostgreSQL node pool (tainted dedicated=postgres:NoSchedule).
 # Name matches google_container_node_pool.pg_nodes in terraform/gcp/main.tf.
 PG_NODE_POOL="${PG_NODE_POOL:-pg-nodes}"
@@ -32,6 +54,23 @@ DEMO_NUM_NODES="${DEMO_NUM_NODES:-2}"
 # node drain restarts or switches over one Postgres pod. GKE needs >= 4h.
 MAINTENANCE_START="${MAINTENANCE_START:-02:00}"
 MAINTENANCE_END="${MAINTENANCE_END:-06:00}"
+
+# --- Optional Security Controls (NetworkPolicy & CMEK) ------------------
+# Set ENABLE_NETPOL=1 (or run `./bin/pg.sh netpol`) to apply Dataplane V2
+# Ingress NetworkPolicies restricting Postgres and PgBouncer traffic.
+ENABLE_NETPOL="${ENABLE_NETPOL:-0}"
+# Optional comma-separated Kubernetes namespaces allowed to connect to port 5432
+# when NetworkPolicy is enabled (e.g. "app,orders").
+NETPOL_APP_NAMESPACES="${NETPOL_APP_NAMESPACES:-}"
+# Optional comma-separated external VPC client CIDRs allowed via Internal LB on
+# port 5432 when NetworkPolicy is enabled (avoid overlapping PODS_CIDR).
+NETPOL_CLIENT_CIDRS="${NETPOL_CLIENT_CIDRS:-}"
+# Optional Cloud KMS CryptoKey full resource IDs for CMEK encryption
+# (projects/<p>/locations/<loc>/keyRings/<ring>/cryptoKeys/<key>).
+# Leave empty to use Google-managed encryption (default); never auto-created.
+DISK_KMS_KEY="${DISK_KMS_KEY:-}"           # Hyperdisk data & WAL StorageClasses (must match REGION)
+BOOT_DISK_KMS_KEY="${BOOT_DISK_KMS_KEY:-}" # GKE node boot disks (must match REGION)
+GCS_KMS_KEY="${GCS_KMS_KEY:-}"             # GCS backup bucket (must match GCS_LOCATION)
 
 # --- PostgreSQL / CloudNativePG -----------------------------------------
 NAMESPACE="${NAMESPACE:-pg}"
@@ -61,6 +100,16 @@ require_project() {
   if [[ -z "${PROJECT_ID}" ]]; then
     echo "ERROR: PROJECT_ID is not set and no default gcloud project is configured." >&2
     echo "Run 'gcloud config set project <id>' or export PROJECT_ID." >&2
+    exit 1
+  fi
+}
+
+# Validate optional Cloud KMS CryptoKey full resource path (case-sensitive).
+validate_kms_key() {
+  local var_name="$1" val="$2"
+  [[ -z "$val" ]] && return 0
+  if [[ ! "$val" =~ ^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$ ]]; then
+    echo "ERROR: ${var_name} must be a full Cloud KMS key ID (projects/<project>/locations/<location>/keyRings/<ring>/cryptoKeys/<key>), got '${val}'" >&2
     exit 1
   fi
 }

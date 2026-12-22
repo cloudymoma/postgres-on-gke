@@ -37,6 +37,45 @@ variable "cluster_name" {
   default     = "pg-gke"
 }
 
+variable "subnet_cidr" {
+  description = "Primary IPv4 CIDR for the dedicated GKE node subnet (must match config.sh SUBNET_CIDR)"
+  type        = string
+  default     = "10.20.0.0/20"
+}
+
+variable "pods_cidr" {
+  description = "Secondary IPv4 CIDR for GKE Pods (must match config.sh PODS_CIDR)"
+  type        = string
+  default     = "10.21.0.0/16"
+}
+
+variable "services_cidr" {
+  description = "Secondary IPv4 CIDR for GKE Services (must match config.sh SERVICES_CIDR)"
+  type        = string
+  default     = "10.22.0.0/20"
+}
+
+variable "master_ipv4_cidr_block" {
+  description = "Non-overlapping /28 CIDR block for the private GKE control plane (must match config.sh MASTER_IPV4_CIDR)"
+  type        = string
+  default     = "172.16.0.0/28"
+}
+
+variable "enable_private_endpoint" {
+  description = "Disable the public GKE control plane endpoint (requires VPN/bastion inside the VPC for kubectl)"
+  type        = bool
+  default     = false
+}
+
+variable "master_authorized_cidr_blocks" {
+  description = "Optional list of CIDRs allowed to reach the GKE control plane endpoint; empty allows authenticated kubectl access while keeping worker nodes private"
+  type = list(object({
+    cidr_block   = string
+    display_name = optional(string)
+  }))
+  default = []
+}
+
 variable "release_channel" {
   description = "GKE release channel (STABLE recommended for production databases)"
   type        = string

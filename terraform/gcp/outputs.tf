@@ -2,6 +2,18 @@ output "cluster_name" {
   value = google_container_cluster.pg.name
 }
 
+output "vpc_network" {
+  value = google_compute_network.pg.name
+}
+
+output "vpc_subnet" {
+  value = google_compute_subnetwork.pg.name
+}
+
+output "node_gsa_email" {
+  value = google_service_account.gke_nodes.email
+}
+
 output "pg_node_pool" {
   value = google_container_node_pool.pg_nodes.name
 }
