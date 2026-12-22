@@ -38,7 +38,11 @@ apply_manifest() {
   curl -fsSL "$url" -o "$tmp"
   if [[ -n "$expected_sha" ]]; then
     local actual_sha
-    actual_sha=$(sha256sum "$tmp" | awk '{print $1}')
+    if command -v sha256sum >/dev/null 2>&1; then
+      actual_sha=$(sha256sum "$tmp" | awk '{print $1}')
+    else
+      actual_sha=$(shasum -a 256 "$tmp" | awk '{print $1}')
+    fi
     if [[ "$actual_sha" != "$expected_sha" ]]; then
       echo "ERROR: SHA-256 mismatch for ${url}" >&2
       echo "       expected: ${expected_sha}" >&2
