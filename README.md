@@ -21,7 +21,12 @@ load balancing, alerting, and load testing.
 
 - **Demo**: zonal GKE cluster, 1 Postgres instance, no backups. For kicking tires.
 - **Production**: regional GKE cluster in `us-central1` across 3 zones on the
-  `STABLE` release channel with Dataplane V2 (eBPF) and Shielded Nodes:
+  `STABLE` release channel with Dataplane V2 (eBPF), Shielded Nodes, a
+  **dedicated custom VPC + Private GKE Nodes + Cloud NAT** (zero public IPs on
+  worker nodes, Private Google Access, TCP `9443`/`10250` control-plane webhook
+  firewall, optional `MASTER_AUTHORIZED_CIDRS`), and a **dedicated
+  least-privilege node service account** (`roles/container.defaultNodeServiceAccount`
+  + `roles/artifactregistry.reader`):
   - **Isolated system node pool** (`e2-standard-2`, 1/zone): runs `kube-system`,
     `cert-manager`, CNPG operator, Barman controller, PgBouncer, and `pgstress`.
   - **Dedicated PostgreSQL node pool** (`pg-nodes`, `c4-highmem-4`, 1/zone,
@@ -31,7 +36,8 @@ load balancing, alerting, and load testing.
     disabled, and tuned `vm.dirty_*` / `net.core.somaxconn` sysctls.
   - **Storage**: dedicated `hyperdisk-pg-data` (20,000 IOPS / 250 MiB/s) and
     `hyperdisk-pg-wal` (15,000 IOPS / 150 MiB/s, 64 GiB WAL volume)
-    StorageClasses with `reclaimPolicy: Retain` and `mountOptions: [noatime]`.
+    StorageClasses with `reclaimPolicy: Retain`, `mountOptions: [noatime]`, and
+    optional CMEK (`DISK_KMS_KEY`).
   - **PostgreSQL 18**: 1 primary + 2 streaming replicas (Guaranteed QoS with
     3 pinned vCPUs + 7 GiB `hugepages-2Mi` + `pg-high-priority` PriorityClass),
     strict 1-per-node and 1-per-zone placement, quorum synchronous replication
@@ -42,12 +48,13 @@ load balancing, alerting, and load testing.
     600s idle timeout.
   - **Backups**: continuous parallel `zstd` WAL archiving + daily `lz4` base
     backups to GCS via Workload Identity (`objectAdmin` + `legacyBucketReader`,
-    Public Access Prevention + Object Versioning + optional bucket retention).
+    Public Access Prevention + Object Versioning + optional bucket retention &
+    `GCS_KMS_KEY` CMEK).
   - **Networking**: regional internal TCP load balancers (`l4-regional-internal`
     with L4 ILB subsetting, `externalTrafficPolicy: Local`, and RFC 1918
-    `loadBalancerSourceRanges`) for read-write and read-only traffic, plus
-    hardened PgBouncer with PDB, prepared-statement support, and `verify-full`
-    TLS SANs on the server certificate.
+    `loadBalancerSourceRanges`) for read-write and read-only traffic, hardened
+    PgBouncer with PDB, prepared-statement support, and `verify-full` TLS SANs,
+    plus optional Dataplane V2 Ingress `NetworkPolicy` (`./bin/pg.sh netpol`).
   - **Maintenance**: GKE node auto-upgrades confined to a daily >=4h window
     (default 02:00–06:00 UTC, `MAINTENANCE_START` / `MAINTENANCE_END` in
     `config.sh`), with `max_surge=1, max_unavailable=0`.
@@ -91,7 +98,7 @@ make init_prod
 which is equivalent to:
 
 ```bash
-./bin/gke.sh create           # regional GKE cluster (system pool + pg-nodes, L4 ILB subsetting)
+./bin/gke.sh create           # dedicated VPC/NAT + least-privilege Node SA + Private GKE (system + pg-nodes)
 ./bin/cnpg.sh install         # cert-manager + CNPG operator (2x HA) + Barman plugin (1 replica)
 ./bin/gcs_backup.sh setup     # GCS bucket (PAP + Versioning) + GSA + Workload Identity
 ./bin/pg.sh deploy prod       # Hyperdisk StorageClasses + ObjectStore + 3-instance Cluster
@@ -235,6 +242,52 @@ kubectl -n pg delete pod "$primary"   # a replica is promoted in seconds
 ./bin/pg.sh status
 ```
 
+### NetworkPolicy (optional)
+
+Dataplane V2 is enabled by default. Apply Ingress-only `NetworkPolicy` rules
+(`templates/networkpolicy.yml`) to restrict port `5432` while preserving CNPG
+operator control (`:8000`), intra-cluster replication, PgBouncer, `pgstress`,
+Google Managed Prometheus scraping (`gmp-system` `:9187`/`:9127`), and GCP LB
+health checks:
+
+```bash
+# Default: only same-namespace peers/PgBouncer/pgstress + CNPG + GMP
+./bin/pg.sh netpol
+
+# Also allow specific app namespaces and/or external VPC client subnets (via ILB)
+NETPOL_APP_NAMESPACES="app,orders" NETPOL_CLIENT_CIDRS="10.30.0.0/16" ./bin/pg.sh netpol
+
+# Remove policies
+./bin/pg.sh netpol delete
+```
+
+Set `ENABLE_NETPOL=1` to apply automatically during `./bin/pg.sh deploy prod`.
+Avoid passing broad CIDRs like `10.0.0.0/8` in `NETPOL_CLIENT_CIDRS`, because
+they overlap `PODS_CIDR` (`10.21.0.0/16`) and would allow pods from other
+namespaces; use `NETPOL_APP_NAMESPACES` for in-cluster workloads.
+
+### CMEK encryption (optional)
+
+By default, disks and GCS use Google-managed AES-256 encryption. To enforce
+Cloud KMS Customer-Managed Encryption Keys (CMEK), pre-create your regional KMS
+key(s), grant `roles/cloudkms.cryptoKeyEncrypterDecrypter` to the required GCP
+Service Agents, and pass the full key IDs before provisioning (this repo never
+auto-creates KMS KeyRings because they cannot be deleted in GCP):
+
+- **Node boot disks & Hyperdisk data/WAL** (`BOOT_DISK_KMS_KEY`, `DISK_KMS_KEY`,
+  key location must match `REGION`): grant on the key to
+  `service-<PROJECT_NUMBER>@compute-system.iam.gserviceaccount.com`.
+- **GCS backups** (`GCS_KMS_KEY`, key location must match `GCS_LOCATION`):
+  grant on the key to
+  `service-<PROJECT_NUMBER>@gs-project-accounts.iam.gserviceaccount.com`.
+
+```bash
+export BOOT_DISK_KMS_KEY="projects/<p>/locations/us-central1/keyRings/<r>/cryptoKeys/<k>"
+export DISK_KMS_KEY="$BOOT_DISK_KMS_KEY"
+export GCS_KMS_KEY="projects/<p>/locations/us-central1/keyRings/<r>/cryptoKeys/<k>"
+make init_prod
+```
+
 ### Safe teardown
 
 Production teardown commands (`./bin/pg.sh destroy`, `./bin/gke.sh delete` /
@@ -253,7 +306,7 @@ For a complete billing-clean teardown, run in order:
 ./bin/monitoring.sh clean      # delete this cluster's 10 alert policies + PodMonitoring
 ./bin/pg.sh destroy            # delete Cluster (also delete Pooler if deployed)
 # Manually delete retained PVs and underlying GCE Hyperdisk disks if unneeded
-make clean_prod                # delete GKE cluster (system + pg-nodes pools)
+make clean_prod                # delete GKE cluster, dedicated VPC/NAT/firewall, and managed node SA
 ./bin/gcs_backup.sh clean      # optional: permanently delete GCS bucket + backup GSA
 ```
 
@@ -266,14 +319,16 @@ make clean_prod                # delete GKE cluster (system + pg-nodes pools)
    confirm `cnpg_collector_up` and `cnpg_pg_xid_age` have data in Metrics
    Explorer, and confirm the backup alert clears once the first base backup finishes.
 3. **Decide what this repo leaves to you**:
-   - *Network*: nodes get public IPs on the default VPC. Consider private
-     nodes (`--enable-private-nodes`, plus Cloud NAT for image pulls) on a
-     dedicated VPC.
-   - *Node identity*: nodes use the Compute Engine default service account
-     with the `cloud-platform` scope. Use a dedicated least-privilege one.
-   - *Who can connect*: Dataplane V2 is enabled, so you can apply Kubernetes
-     `NetworkPolicy` resources immediately to restrict `<cluster>-rw:5432` to
-     your app namespaces (remembering to allow `cnpg-system` and peer Postgres pods).
+   - *Control plane access*: worker nodes are private (`PRIVATE_NODES=1`) on a
+     dedicated VPC with Cloud NAT and a least-privilege node SA. To also lock
+     down the GKE control plane endpoint, set `MASTER_AUTHORIZED_CIDRS` (or set
+     `enable_private_endpoint = true` in Terraform and run `kubectl` from a VPC
+     bastion/VPN).
+   - *In-cluster traffic isolation*: apply `./bin/pg.sh netpol` with your
+     `NETPOL_APP_NAMESPACES` and `NETPOL_CLIENT_CIDRS` (or set `ENABLE_NETPOL=1`).
+   - *CMEK*: set `DISK_KMS_KEY`, `BOOT_DISK_KMS_KEY`, and `GCS_KMS_KEY` (or
+     Terraform `boot_disk_kms_key` / `backup_bucket_kms_key`) when compliance
+     requires customer-managed keys.
    - *Synchronous durability trade-off*: `templates/pg.prod.yml` defaults to
      quorum sync with `dataDurability: preferred` (RPO=0 when healthy; degrades
      to async if all replicas fail so writes keep flowing). Change to `required`
@@ -304,14 +359,18 @@ See `stress/README.md`.
 ## Terraform (optional)
 
 `terraform/gcp/` creates the same GCP resources as `./bin/gke.sh create` +
-`./bin/gcs_backup.sh setup` (regional GKE cluster with Dataplane V2, L4 ILB
-subsetting, Shielded Nodes, `STABLE` channel, `system-pool` + tuned/tainted
-`pg-nodes`, hardened backup bucket with PAP/Versioning/optional retention, GSA
-with `objectAdmin` + `legacyBucketReader`, and Workload Identity binding). Keep
-its variables aligned with `config.sh` (`region`, `node_locations`,
-`cluster_name`, `release_channel`, `machine_type`, `boot_disk_type`,
-`nodes_per_zone`, `pg_hugepage_size_2m`, `system_machine_type`,
-`system_nodes_per_zone`, `backup_bucket_location`, `backup_retention_days`,
+`./bin/gcs_backup.sh setup` (dedicated custom VPC + subnet with Private Google
+Access + Cloud Router/NAT + CNPG/cert-manager webhook firewall, least-privilege
+node SA, Private GKE cluster with Dataplane V2, L4 ILB subsetting, Shielded
+Nodes, `STABLE` channel, `system-pool` + tuned/tainted `pg-nodes`, hardened
+backup bucket with PAP/Versioning/optional retention & CMEK, GSA with
+`objectAdmin` + `legacyBucketReader`, and Workload Identity binding). Keep its
+variables aligned with `config.sh` (`region`, `node_locations`, `cluster_name`,
+`subnet_cidr`, `pods_cidr`, `services_cidr`, `master_ipv4_cidr_block`,
+`enable_private_endpoint`, `master_authorized_cidr_blocks`, `release_channel`,
+`machine_type`, `boot_disk_type`, `boot_disk_kms_key`, `nodes_per_zone`,
+`pg_hugepage_size_2m`, `system_machine_type`, `system_nodes_per_zone`,
+`backup_bucket_location`, `backup_retention_days`, `backup_bucket_kms_key`,
 `pg_namespace`, `pg_cluster_name`, `maintenance_start/end`). Then continue with
 the scripts:
 
@@ -334,21 +393,22 @@ The cluster has `deletion_protection = true`: to tear it down, set it to
 config.sh              # single place for project, region, versions, pools, names
 bin/
   demo.sh              # one-command PoC (up / status / clean)
-  gke.sh               # GKE cluster create (dual pool) / credentials / scale / maintenance / status / delete
+  gke.sh               # Dedicated VPC/NAT + least-privilege Node SA + Private GKE create / scale / delete
   cnpg.sh              # operator (2x HA) + backup plugin (1 replica) install (SSA, optional SHA-256)
-  pg.sh                # deploy / status / password / psql / scale / backup / pooler / destroy
-  gcs_backup.sh        # GCS bucket (PAP + Versioning + optional retention) + Workload Identity setup
+  pg.sh                # deploy / status / password / psql / scale / backup / pooler / netpol / destroy
+  gcs_backup.sh        # GCS bucket (PAP + Versioning + optional retention/CMEK) + Workload Identity setup
   lb.sh                # regional internal TCP LBs (Local traffic policy, RFC 1918 source ranges)
   monitoring.sh        # Managed Prometheus scraping + cluster-scoped Cloud Monitoring alert policies
 templates/
   gke-pg-node-config.yaml    # GKE kubelet static CPU manager + 2MiB HugePages + THP/sysctl tuning
   pg.demo.yml                # 1-instance Cluster
   pg.prod.yml                # 3-instance HA Cluster, Guaranteed QoS + HugePages + PG 18 tuning + sync repl
-  storageclass.hyperdisk.yml # Separate Hyperdisk Balanced StorageClasses for data and WAL (Retain + noatime)
+  storageclass.hyperdisk.yml # Separate Hyperdisk Balanced StorageClasses for data and WAL (Retain, noatime, opt-in CMEK)
   backup.yml                 # ObjectStore (GCS, parallel zstd WAL + lz4 data, bounded sidecar) + daily ScheduledBackup
   pg.restore.yml             # PITR: new cluster bootstrapped from GCS + its own ScheduledBackup
   pooler.yml                 # PgBouncer (bounded resources, PDB, zone spread, prepared statements)
   lb.yml                     # regional internal TCP LBs (rw + ro, Local policy, RFC 1918 source ranges)
+  networkpolicy.yml          # Optional Dataplane V2 Ingress NetworkPolicies for PG instances + PgBouncer
   monitoring.yml             # PodMonitoring (Managed Prometheus) for instance + PgBouncer pods
   alerts/                    # 10 cluster-scoped Cloud Monitoring alert policies (PromQL)
 terraform/gcp/               # optional IaC path matching the dual-pool GKE + GCS setup
