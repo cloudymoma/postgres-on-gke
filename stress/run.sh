@@ -56,12 +56,27 @@ run() {
   local safe_name
   safe_name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g; s/--*/-/g; s/^-*//' | cut -c1-38 | sed 's/-*$//')
   [[ -n "$safe_name" ]] || safe_name="run"
-  local JOB_NAME="pgstress-${safe_name}-${stamp}"
+  # Script-scoped cleanup state: EXIT traps run after run() returns, when
+  # function-local variables would already be out of scope under `set -u`.
+  JOB_NAME="pgstress-${safe_name}-${stamp}"
   export JOB_NAME
+  _CLEANUP_FIFO_DIR=$(mktemp -d)
+  local log_fifo="${_CLEANUP_FIFO_DIR}/log.fifo"
+  mkfifo "$log_fifo"
+  _CLEANUP_LOG_PID=""
 
-  # Clean up the Job and scenario ConfigMap on error or Ctrl-C unless KEEP=1.
+  # Clean up the Job, scenario ConfigMap, and local log stream on exit unless KEEP=1.
   cleanup_job() {
-    if [[ "${KEEP:-0}" != "1" ]]; then
+    if [[ -n "${_CLEANUP_LOG_PID:-}" ]]; then
+      kill "$_CLEANUP_LOG_PID" 2>/dev/null || true
+      wait "$_CLEANUP_LOG_PID" 2>/dev/null || true
+      _CLEANUP_LOG_PID=""
+    fi
+    if [[ -n "${_CLEANUP_FIFO_DIR:-}" ]]; then
+      rm -rf "$_CLEANUP_FIFO_DIR"
+      _CLEANUP_FIFO_DIR=""
+    fi
+    if [[ "${KEEP:-0}" != "1" && -n "${JOB_NAME:-}" ]]; then
       kubectl -n "$NAMESPACE" delete job "$JOB_NAME" --wait=false --ignore-not-found >/dev/null 2>&1 || true
       kubectl -n "$NAMESPACE" delete configmap "${JOB_NAME}-scenario" --ignore-not-found >/dev/null 2>&1 || true
     fi
@@ -87,14 +102,30 @@ run() {
   kubectl -n "$NAMESPACE" wait --for=condition=Ready "pod/$pod" --timeout 300s
 
   echo "==> Streaming logs from $pod (Ctrl-C aborts and cleans up unless KEEP=1)"
-  # Re-attach automatically if the Kubernetes API server closes a long-lived
-  # log stream before PGSTRESS_DONE is printed.
-  local done_seen=0 retry=0 phase=""
+  # Stream logs via a FIFO and explicitly terminate `kubectl logs -f` as soon
+  # as PGSTRESS_DONE appears. A plain `kubectl logs -f | sed .../q` pipeline
+  # hangs for the entire -hold window because bash waits for kubectl to exit,
+  # and kubectl will not hit SIGPIPE while the pod sleeps quietly.
+  local done_seen=0 retry=0 phase="" line=""
   while true; do
     if (( retry == 0 )); then
-      kubectl -n "$NAMESPACE" logs -f "$pod" 2>&1 | sed -u '/^PGSTRESS_DONE$/q' || true
+      kubectl -n "$NAMESPACE" logs -f "$pod" >"$log_fifo" 2>&1 &
     else
-      kubectl -n "$NAMESPACE" logs -f --since=15s "$pod" 2>&1 | sed -u '/^PGSTRESS_DONE$/q' || true
+      kubectl -n "$NAMESPACE" logs -f --since=15s "$pod" >"$log_fifo" 2>&1 &
+    fi
+    _CLEANUP_LOG_PID=$!
+    while IFS= read -r line; do
+      printf '%s\n' "$line"
+      if [[ "$line" == "PGSTRESS_DONE" ]]; then
+        done_seen=1
+        break
+      fi
+    done <"$log_fifo"
+    kill "$_CLEANUP_LOG_PID" 2>/dev/null || true
+    wait "$_CLEANUP_LOG_PID" 2>/dev/null || true
+    _CLEANUP_LOG_PID=""
+    if (( done_seen == 1 )); then
+      break
     fi
     if kubectl -n "$NAMESPACE" logs "$pod" 2>/dev/null | grep -Fqx 'PGSTRESS_DONE'; then
       done_seen=1
