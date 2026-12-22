@@ -76,7 +76,7 @@ func (c *stubConn) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
 func (c *stubConn) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	return c.query(sql)
 }
-func (c *stubConn) IsClosed() bool        { return c.closed }
+func (c *stubConn) IsClosed() bool              { return c.closed }
 func (c *stubConn) Close(context.Context) error { c.closed = true; return nil }
 
 func TestSamplerPartialFailurePreservesOtherViews(t *testing.T) {
