@@ -173,6 +173,11 @@ create() {
         --enable-master-authorized-networks
         --master-authorized-networks "$MASTER_AUTHORIZED_CIDRS"
       )
+    elif [[ "${PRIVATE_NODES}" == "1" ]]; then
+      # GKE implicitly enables Master Authorized Networks with an empty CIDR
+      # allowlist when --enable-private-nodes is passed, which blocks all
+      # external kubectl clients. Disable explicitly unless CIDRs are supplied.
+      auth_flags=(--no-enable-master-authorized-networks)
     fi
 
     # Create the regional cluster with an isolated default system pool for
