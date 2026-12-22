@@ -35,15 +35,19 @@ load balancing, alerting, and load testing.
   - **PostgreSQL 18**: 1 primary + 2 streaming replicas (Guaranteed QoS with
     3 pinned vCPUs + 7 GiB `hugepages-2Mi` + `pg-high-priority` PriorityClass),
     strict 1-per-node and 1-per-zone placement, quorum synchronous replication
-    (`method: any, number: 1, dataDurability: preferred`), builtin `C.UTF-8`
-    locale, PG 18 AIO workers, `zstd` WAL compression, `pg_stat_statements`,
-    and TCP keepalives tuned below GCP ILB's 600s idle timeout.
+    (`method: any, number: 1, dataDurability: preferred`), short
+    `smartShutdownTimeout: 15` (prevents idle pooled connections from stalling
+    failover), builtin `C.UTF-8` locale, PG 18 AIO workers, `zstd` WAL
+    compression, `pg_stat_statements`, and TCP keepalives tuned below GCP ILB's
+    600s idle timeout.
   - **Backups**: continuous parallel `zstd` WAL archiving + daily `lz4` base
-    backups to GCS via Workload Identity (Public Access Prevention + Object
-    Versioning + optional bucket retention policy).
-  - **Networking**: regional internal TCP load balancers (`l4-regional-internal`,
-    `externalTrafficPolicy: Local`) for read-write and read-only traffic, plus
-    hardened PgBouncer with PDB and prepared-statement support.
+    backups to GCS via Workload Identity (`objectAdmin` + `legacyBucketReader`,
+    Public Access Prevention + Object Versioning + optional bucket retention).
+  - **Networking**: regional internal TCP load balancers (`l4-regional-internal`
+    with L4 ILB subsetting, `externalTrafficPolicy: Local`, and RFC 1918
+    `loadBalancerSourceRanges`) for read-write and read-only traffic, plus
+    hardened PgBouncer with PDB, prepared-statement support, and `verify-full`
+    TLS SANs on the server certificate.
   - **Maintenance**: GKE node auto-upgrades confined to a daily >=4h window
     (default 02:00–06:00 UTC, `MAINTENANCE_START` / `MAINTENANCE_END` in
     `config.sh`), with `max_surge=1, max_unavailable=0`.
@@ -73,7 +77,10 @@ make init_demo            # ≈ ./bin/demo.sh up  (takes ~10 min)
 > C4 cannot boot from PD). If you change `MACHINE_TYPE` to a family without
 > Hyperdisk (N2, E2), set `BOOT_DISK_TYPE=pd-balanced` **and** change
 > `storageClass` in `templates/pg.prod.yml` / `pg.restore.yml` (e.g. to
-> `standard-rwo`): the data and WAL disks are Hyperdisk too.
+> `standard-rwo`): the data and WAL disks are Hyperdisk too. To pin three
+> specific zones (e.g. to steer around a zonal C4 stockout), set
+> `NODE_LOCATIONS=us-central1-a,us-central1-b,us-central1-c` (or
+> `node_locations` in `terraform/gcp/`).
 
 Edit `config.sh` (or export overrides), then:
 
@@ -143,8 +150,11 @@ Works identically for clusters created via `bin/gke.sh` or `terraform/gcp/`.
 Two PgBouncer pods run on the isolated system pool with explicit CPU/memory
 requests and limits, a `PodDisruptionBudget` (`minAvailable: 1`), zone spread,
 `max_prepared_statements: "200"`, `max_db_connections: "80"`, and TCP keepalives.
-Transaction pooling still means session state (`SET`, session advisory locks,
-`LISTEN`) is not reliable across transactions.
+`templates/pg.prod.yml` adds `<cluster>-pooler-rw*` to
+`spec.certificates.serverAltDNSNames`, so clients can connect through PgBouncer
+with `sslmode=verify-full` against the `<cluster>-ca` secret. Transaction
+pooling still means session state (`SET`, session advisory locks, `LISTEN`) is
+not reliable across transactions.
 
 ### Backups & point-in-time recovery
 
@@ -277,13 +287,13 @@ See `stress/README.md`.
 ## Terraform (optional)
 
 `terraform/gcp/` creates the same GCP resources as `./bin/gke.sh create` +
-`./bin/gcs_backup.sh setup` (regional GKE cluster with Dataplane V2, Shielded
-Nodes, `STABLE` channel, `system-pool` + tuned/tainted `pg-nodes`, hardened
-backup bucket with PAP/Versioning/optional retention, GSA, and Workload
-Identity binding). Keep its variables aligned with `config.sh` (`region`,
-`cluster_name`, `release_channel`, `machine_type`, `boot_disk_type`,
-`pg_hugepage_size_2m`, `system_machine_type`, `pg_namespace`, `pg_cluster_name`,
-`maintenance_start/end`). Then continue with the scripts:
+`./bin/gcs_backup.sh setup` (regional GKE cluster with Dataplane V2, L4 ILB
+subsetting, Shielded Nodes, `STABLE` channel, `system-pool` + tuned/tainted
+`pg-nodes`, hardened backup bucket with PAP/Versioning/optional retention, GSA,
+and Workload Identity binding). Keep its variables aligned with `config.sh`
+(`region`, `node_locations`, `cluster_name`, `release_channel`, `machine_type`,
+`boot_disk_type`, `pg_hugepage_size_2m`, `system_machine_type`, `pg_namespace`,
+`pg_cluster_name`, `maintenance_start/end`). Then continue with the scripts:
 
 ```bash
 cd terraform/gcp && terraform init && terraform apply -var project_id=<your-project> && cd ../..
