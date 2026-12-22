@@ -65,9 +65,11 @@ The operator creates three ClusterIP services automatically:
 ## Prerequisites
 
 - `gcloud`, `kubectl`, `envsubst` (part of gettext), `curl`, `make`
-- A GCP project with the GKE API enabled and quota for two `e2-standard-2` VMs
-  (demo) or three `e2-standard-2` + three `c4-highmem-4` VMs plus Hyperdisk
-  Balanced (production)
+- A GCP project with the GKE, Compute Engine, IAM, Cloud Storage, and Cloud
+  Monitoring APIs enabled, IAM permission to create a VPC/NAT/firewall and node
+  service account (`pg-gke-nodes`), and quota for two `e2-standard-2` VMs (demo)
+  or three `e2-standard-2` + three `c4-highmem-4` VMs plus Hyperdisk Balanced
+  (production)
 
 ## Quickstart (demo)
 
@@ -302,8 +304,9 @@ Hyperdisk volumes, Cloud Monitoring alert policies, and GCS backups intact.
 For a complete billing-clean teardown, run in order:
 
 ```bash
-./bin/lb.sh delete             # remove internal LBs and wait for GCP rules to clear
+./bin/lb.sh delete             # remove internal LBs and wait for GCP rules on the VPC to clear
 ./bin/monitoring.sh clean      # delete this cluster's 10 alert policies + PodMonitoring
+./bin/pg.sh netpol delete      # optional: remove NetworkPolicies if applied
 ./bin/pg.sh destroy            # delete Cluster (also delete Pooler if deployed)
 # Manually delete retained PVs and underlying GCE Hyperdisk disks if unneeded
 make clean_prod                # delete GKE cluster, dedicated VPC/NAT/firewall, and managed node SA
@@ -320,10 +323,12 @@ make clean_prod                # delete GKE cluster, dedicated VPC/NAT/firewall,
    Explorer, and confirm the backup alert clears once the first base backup finishes.
 3. **Decide what this repo leaves to you**:
    - *Control plane access*: worker nodes are private (`PRIVATE_NODES=1`) on a
-     dedicated VPC with Cloud NAT and a least-privilege node SA. To also lock
-     down the GKE control plane endpoint, set `MASTER_AUTHORIZED_CIDRS` (or set
-     `enable_private_endpoint = true` in Terraform and run `kubectl` from a VPC
-     bastion/VPN).
+     dedicated VPC with Cloud NAT and a least-privilege node SA. When
+     `MASTER_AUTHORIZED_CIDRS` is unset, `bin/gke.sh` passes
+     `--no-enable-master-authorized-networks` so authenticated `kubectl` works
+     out of the box; in production, set `MASTER_AUTHORIZED_CIDRS` (or
+     `master_authorized_cidr_blocks` / `enable_private_endpoint = true` in
+     Terraform with a VPC bastion/VPN) to restrict control-plane reachability.
    - *In-cluster traffic isolation*: apply `./bin/pg.sh netpol` with your
      `NETPOL_APP_NAMESPACES` and `NETPOL_CLIENT_CIDRS` (or set `ENABLE_NETPOL=1`).
    - *CMEK*: set `DISK_KMS_KEY`, `BOOT_DISK_KMS_KEY`, and `GCS_KMS_KEY` (or
@@ -411,7 +416,7 @@ templates/
   networkpolicy.yml          # Optional Dataplane V2 Ingress NetworkPolicies for PG instances + PgBouncer
   monitoring.yml             # PodMonitoring (Managed Prometheus) for instance + PgBouncer pods
   alerts/                    # 10 cluster-scoped Cloud Monitoring alert policies (PromQL)
-terraform/gcp/               # optional IaC path matching the dual-pool GKE + GCS setup
+terraform/gcp/               # optional IaC path matching the Private VPC/NAT, Node SA, dual-pool GKE + GCS setup
 stress/                      # pgstress load generator + HTML report (see stress/README.md)
 Makefile                     # init_demo / init_prod presets, status, clean_demo / clean_prod
 ```

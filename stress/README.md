@@ -64,8 +64,12 @@ to satisfy Kubernetes `runAsNonRoot` validation.
 
 On production clusters, database nodes are tainted (`dedicated=postgres:NoSchedule`),
 so `pgstress` runs cleanly on the isolated system pool without competing with
-PostgreSQL for CPU. If the report's load-generator CPU panel sits near its
-limit (>80%), raise `CPU=` so the client is not the bottleneck.
+PostgreSQL for CPU. Private GKE nodes pull the image from Artifact Registry via
+Private Google Access using the least-privilege node SA (`roles/artifactregistry.reader`),
+and `templates/networkpolicy.yml` automatically allows `app: pgstress` pods in
+the `pg` namespace when `NetworkPolicy` is enabled. If the report's
+load-generator CPU panel sits near its limit (>80%), raise `CPU=` so the client
+is not the bottleneck.
 
 ## Scenarios
 
