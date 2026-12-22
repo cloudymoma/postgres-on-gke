@@ -1,3 +1,6 @@
+// Copyright 2026 Google LLC
+// SPDX-License-Identifier: Apache-2.0
+
 // pgstress is a multi-threaded PostgreSQL load generator with a
 // self-contained HTML report. See ../../README.md.
 package main
@@ -20,11 +23,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/binwu/postgres-on-gke/stress/internal/config"
-	"github.com/binwu/postgres-on-gke/stress/internal/engine"
-	"github.com/binwu/postgres-on-gke/stress/internal/metrics"
-	"github.com/binwu/postgres-on-gke/stress/internal/report"
-	"github.com/binwu/postgres-on-gke/stress/internal/workload"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/config"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/engine"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/metrics"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/report"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/workload"
 )
 
 const doneMarker = "PGSTRESS_DONE"

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Install / upgrade the CloudNativePG operator and the Barman Cloud plugin
 # (backup engine). cert-manager is a prerequisite of the plugin.
 #

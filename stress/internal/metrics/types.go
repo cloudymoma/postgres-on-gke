@@ -1,3 +1,6 @@
+// Copyright 2026 Google LLC
+// SPDX-License-Identifier: Apache-2.0
+
 // Package metrics aggregates per-statement latency samples into time series
 // and summaries, and defines the results document written as JSON.
 package metrics

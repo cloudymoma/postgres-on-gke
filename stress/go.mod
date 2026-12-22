@@ -1,4 +1,4 @@
-module github.com/binwu/postgres-on-gke/stress
+module github.com/cloudymoma/postgres-on-gke/stress
 
 go 1.26.6
 

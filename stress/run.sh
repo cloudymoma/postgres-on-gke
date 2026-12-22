@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Build the image, run a scenario as an in-cluster Job, and pull the report
 # back to this machine.
 #

@@ -1,3 +1,6 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
+
 # Alternative IaC path: GKE cluster (system pool + dedicated Postgres pool) +
 # backup bucket + Workload Identity wiring. Equivalent to `./bin/gke.sh create`
 # + `./bin/gcs_backup.sh setup`. The CloudNativePG operator and Cluster are

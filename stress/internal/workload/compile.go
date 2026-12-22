@@ -1,3 +1,6 @@
+// Copyright 2026 Google LLC
+// SPDX-License-Identifier: Apache-2.0
+
 // Package workload turns scenario statements into executable units and
 // provides the built-in TPC-B schema and transaction.
 package workload
@@ -6,7 +9,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 
-	"github.com/binwu/postgres-on-gke/stress/internal/config"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/config"
 )
 
 // ArgKind is the generator type of an argument.

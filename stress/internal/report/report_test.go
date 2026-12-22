@@ -1,3 +1,6 @@
+// Copyright 2026 Google LLC
+// SPDX-License-Identifier: Apache-2.0
+
 package report
 
 import (
@@ -9,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/binwu/postgres-on-gke/stress/internal/metrics"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/metrics"
 )
 
 func sample(name string) *metrics.Results {

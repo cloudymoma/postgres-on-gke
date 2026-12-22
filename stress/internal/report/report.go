@@ -1,3 +1,6 @@
+// Copyright 2026 Google LLC
+// SPDX-License-Identifier: Apache-2.0
+
 // Package report renders one or more result documents into a single
 // self-contained HTML file.
 package report
@@ -10,7 +13,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/binwu/postgres-on-gke/stress/internal/metrics"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/metrics"
 )
 
 //go:embed template.html assets/chart.min.js assets/style.css assets/report.js

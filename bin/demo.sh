@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # One-command proof of concept:
 #   ./bin/demo.sh          # zonal GKE cluster + operator + 1-instance Postgres
 #   ./bin/demo.sh status   # connection info

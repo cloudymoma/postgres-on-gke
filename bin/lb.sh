@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Expose the cluster inside the VPC via internal TCP load balancers
 # (one for the primary/read-write, one for replicas/read-only).
 #

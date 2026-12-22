@@ -1,3 +1,6 @@
+// Copyright 2026 Google LLC
+// SPDX-License-Identifier: Apache-2.0
+
 // Package sampler polls pg_stat_* views on the primary while a run is active.
 package sampler
 
@@ -11,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/binwu/postgres-on-gke/stress/internal/metrics"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/metrics"
 )
 
 // dbConn is the minimal subset of *pgx.Conn used by Sampler, allowing unit

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Create / scale / delete the GKE cluster.
 #
 #   ./bin/gke.sh create             # regional cluster: system pool + dedicated DB pool

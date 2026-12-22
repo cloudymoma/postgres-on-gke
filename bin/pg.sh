@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Deploy and operate the PostgreSQL cluster.
 #
 #   ./bin/pg.sh deploy demo      # 1 instance, no backups

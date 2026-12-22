@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Central configuration, sourced by every script in bin/.
 # Override any value via environment, e.g.:  PROJECT_ID=my-proj ./bin/demo.sh
 

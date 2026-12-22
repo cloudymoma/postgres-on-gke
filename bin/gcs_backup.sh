@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # One-time backup infrastructure setup: GCS bucket + Google service account
 # wired to the cluster's Kubernetes service account via Workload Identity.
 # Run BEFORE `./bin/pg.sh deploy prod`.

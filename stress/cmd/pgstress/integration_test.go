@@ -1,3 +1,6 @@
+// Copyright 2026 Google LLC
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build integration
 
 package main
@@ -11,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/binwu/postgres-on-gke/stress/internal/config"
-	"github.com/binwu/postgres-on-gke/stress/internal/engine"
-	"github.com/binwu/postgres-on-gke/stress/internal/metrics"
-	"github.com/binwu/postgres-on-gke/stress/internal/report"
-	"github.com/binwu/postgres-on-gke/stress/internal/workload"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/config"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/engine"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/metrics"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/report"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/workload"
 )
 
 // TestIntegrationEndToEnd runs prepare -> two short stages -> cleanup ->

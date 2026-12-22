@@ -1,3 +1,6 @@
+// Copyright 2026 Google LLC
+// SPDX-License-Identifier: Apache-2.0
+
 package workload
 
 import (
@@ -7,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/binwu/postgres-on-gke/stress/internal/config"
+	"github.com/cloudymoma/postgres-on-gke/stress/internal/config"
 )
 
 func TestPickerRespectsWeights(t *testing.T) {

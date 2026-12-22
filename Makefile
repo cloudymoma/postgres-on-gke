@@ -1,3 +1,6 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
+
 # Topology presets, in the spirit of elastic-on-gke's `make init_*`.
 # Configure project/region in config.sh (or via environment) first.
 

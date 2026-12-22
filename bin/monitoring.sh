@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Metrics and alerting: Google Managed Prometheus scrapes the CloudNativePG
 # instance and PgBouncer pooler pods (templates/monitoring.yml) and Cloud
 # Monitoring alert policies (templates/alerts/*.yml, PromQL) watch them.
