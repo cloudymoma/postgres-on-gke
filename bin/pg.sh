@@ -9,6 +9,7 @@
 #   ./bin/pg.sh scale <n>        # change instance count (read replicas)
 #   ./bin/pg.sh backup           # trigger an on-demand base backup
 #   ./bin/pg.sh pooler           # deploy PgBouncer in front of the primary
+#   ./bin/pg.sh netpol [delete]  # apply (or remove) Dataplane V2 Ingress NetworkPolicies
 #   ./bin/pg.sh destroy          # delete the Cluster (requires confirmation)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -38,6 +39,9 @@ deploy() {
       # ObjectStore must exist before the cluster starts archiving WAL to it.
       render templates/backup.yml | kubectl apply -f -
       render templates/pg.prod.yml | kubectl apply -f -
+      if [[ "${ENABLE_NETPOL:-0}" == "1" ]]; then
+        netpol apply
+      fi
       ;;
     *) echo "unknown profile: $profile (expected demo|prod)" >&2; exit 1 ;;
   esac
@@ -144,6 +148,111 @@ pooler() {
   kubectl -n "$NAMESPACE" get pooler,pdb
 }
 
+# Render additive client-allow NetworkPolicies for NETPOL_APP_NAMESPACES and/or
+# NETPOL_CLIENT_CIDRS. Emits two policies (instances + pooler) on TCP 5432.
+render_client_netpol() {
+  local ns_yaml="" cidr_yaml="" item
+  if [[ -n "${NETPOL_APP_NAMESPACES:-}" ]]; then
+    local ns_list=""
+    IFS=',' read -ra _ns_arr <<<"$NETPOL_APP_NAMESPACES"
+    for item in "${_ns_arr[@]}"; do
+      item="${item//[[:space:]]/}"
+      [[ -n "$item" ]] || continue
+      if [[ ! "$item" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+        echo "ERROR: invalid Kubernetes namespace in NETPOL_APP_NAMESPACES: '${item}'" >&2
+        exit 1
+      fi
+      ns_list="${ns_list}              - ${item}"$'\n'
+    done
+    if [[ -n "$ns_list" ]]; then
+      ns_yaml=$'        - namespaceSelector:\n            matchExpressions:\n              - key: kubernetes.io/metadata.name\n                operator: In\n                values:\n'"${ns_list}"
+    fi
+  fi
+
+  if [[ -n "${NETPOL_CLIENT_CIDRS:-}" ]]; then
+    IFS=',' read -ra _cidr_arr <<<"$NETPOL_CLIENT_CIDRS"
+    for item in "${_cidr_arr[@]}"; do
+      item="${item//[[:space:]]/}"
+      [[ -n "$item" ]] || continue
+      if [[ ! "$item" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$ ]]; then
+        echo "ERROR: invalid IPv4 CIDR in NETPOL_CLIENT_CIDRS: '${item}'" >&2
+        exit 1
+      fi
+      if [[ "$item" == "10.0.0.0/8" || "$item" == "0.0.0.0/0" || "$item" == "$PODS_CIDR" ]]; then
+        echo "WARNING: NETPOL_CLIENT_CIDRS entry '${item}' overlaps cluster PODS_CIDR (${PODS_CIDR});" >&2
+        echo "         in-cluster pods in other namespaces will also match this ipBlock." >&2
+      fi
+      cidr_yaml="${cidr_yaml}        - ipBlock:"$'\n'"            cidr: ${item}"$'\n'
+    done
+  fi
+
+  [[ -n "$ns_yaml" || -n "$cidr_yaml" ]] || return 0
+  local from_block="${ns_yaml}${cidr_yaml}"
+  cat <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ${PG_CLUSTER}-instances-clients
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ${PG_CLUSTER}-netpol
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: ${PG_CLUSTER}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+${from_block}      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ${PG_CLUSTER}-pooler-clients
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ${PG_CLUSTER}-netpol
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+${from_block}      ports:
+        - protocol: TCP
+          port: 5432
+EOF
+}
+
+netpol() {
+  local action="${1:-apply}"
+  ensure_namespace
+  case "$action" in
+    apply)
+      render templates/networkpolicy.yml | kubectl apply -f -
+      local client_yaml
+      client_yaml=$(render_client_netpol)
+      if [[ -n "$client_yaml" ]]; then
+        printf '%s\n' "$client_yaml" | kubectl apply -f -
+      else
+        kubectl -n "$NAMESPACE" delete networkpolicy \
+          "${PG_CLUSTER}-instances-clients" "${PG_CLUSTER}-pooler-clients" \
+          --ignore-not-found >/dev/null
+      fi
+      kubectl -n "$NAMESPACE" get networkpolicy -l "app.kubernetes.io/part-of=${PG_CLUSTER}-netpol"
+      ;;
+    delete)
+      kubectl -n "$NAMESPACE" delete networkpolicy -l "app.kubernetes.io/part-of=${PG_CLUSTER}-netpol" --ignore-not-found
+      ;;
+    *) echo "usage: pg.sh netpol [apply|delete]" >&2; exit 1 ;;
+  esac
+}
+
 destroy() {
   if [[ "${FORCE_DELETE:-0}" != "1" ]]; then
     local answer
@@ -163,6 +272,7 @@ case "${1:-}" in
   scale)    scale "${2:?usage: pg.sh scale <instances>}" ;;
   backup)   backup ;;
   pooler)   pooler ;;
+  netpol)   netpol "${2:-apply}" ;;
   destroy)  destroy ;;
-  *) echo "usage: $0 {deploy <demo|prod>|status|password|psql|scale <n>|backup|pooler|destroy}" >&2; exit 1 ;;
+  *) echo "usage: $0 {deploy <demo|prod>|status|password|psql|scale <n>|backup|pooler|netpol [apply|delete]|destroy}" >&2; exit 1 ;;
 esac

@@ -1,0 +1,128 @@
+# Optional Dataplane V2 Ingress NetworkPolicies for PostgreSQL and PgBouncer.
+# Applied via `./bin/pg.sh netpol` (or automatically during `./bin/pg.sh deploy prod`
+# when ENABLE_NETPOL=1).
+#
+# Design notes:
+#   - Ingress-only: leaves Egress unrestricted so DNS, Kubernetes API calls from
+#     the CNPG instance manager, Workload Identity metadata token exchange, and
+#     Barman Cloud GCS WAL archiving are never broken.
+#   - Default posture: allows only CNPG operator control, intra-cluster streaming
+#     replication/pg_rewind, same-namespace PgBouncer and pgstress, Google Managed
+#     Prometheus collectors (gmp-system), and GCP LB health check probes.
+#   - To authorize application namespaces or external VPC client subnets, set
+#     NETPOL_APP_NAMESPACES (e.g. "app,orders") and/or NETPOL_CLIENT_CIDRS
+#     (e.g. "10.30.0.0/16") when running `./bin/pg.sh netpol`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ${PG_CLUSTER}-instances-ingress
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ${PG_CLUSTER}-netpol
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: ${PG_CLUSTER}
+  policyTypes:
+    - Ingress
+  ingress:
+    # CloudNativePG operator (instance manager status, failover, switchover, backups).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cloudnative-pg
+      ports:
+        - protocol: TCP
+          port: 8000
+        - protocol: TCP
+          port: 5432
+    # Peer PostgreSQL pods in this cluster (streaming replication, pg_rewind, joins).
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: ${PG_CLUSTER}
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 8000
+    # Same-namespace PgBouncer pooler and in-cluster pgstress load generator.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
+        - podSelector:
+            matchLabels:
+              app: pgstress
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Google Managed Service for Prometheus (GMP) metric collectors.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gmp-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: collector
+      ports:
+        - protocol: TCP
+          port: 9187
+    # GCP Regional Internal Load Balancer health check probes.
+    - from:
+        - ipBlock:
+            cidr: 35.191.0.0/16
+        - ipBlock:
+            cidr: 130.211.0.0/22
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ${PG_CLUSTER}-pooler-ingress
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: ${PG_CLUSTER}-netpol
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
+  policyTypes:
+    - Ingress
+  ingress:
+    # Same-namespace Postgres pods (diagnostic psql) and pgstress jobs.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: ${PG_CLUSTER}
+        - podSelector:
+            matchLabels:
+              app: pgstress
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Google Managed Service for Prometheus (GMP) metric collectors.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gmp-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: collector
+      ports:
+        - protocol: TCP
+          port: 9127
+    # GCP Regional Internal Load Balancer health check probes.
+    - from:
+        - ipBlock:
+            cidr: 35.191.0.0/16
+        - ipBlock:
+            cidr: 130.211.0.0/22
+      ports:
+        - protocol: TCP
+          port: 5432
