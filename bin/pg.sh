@@ -176,7 +176,7 @@ render_client_netpol() {
         echo "ERROR: invalid Kubernetes namespace in NETPOL_APP_NAMESPACES: '${item}'" >&2
         exit 1
       fi
-      ns_list="${ns_list}              - ${item}"$'\n'
+      ns_list="${ns_list}                  - ${item}"$'\n'
     done
     if [[ -n "$ns_list" ]]; then
       ns_yaml=$'        - namespaceSelector:\n            matchExpressions:\n              - key: kubernetes.io/metadata.name\n                operator: In\n                values:\n'"${ns_list}"
