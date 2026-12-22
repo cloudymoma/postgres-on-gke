@@ -7,5 +7,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /pgstress ./
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /pgstress /pgstress
-USER nonroot:nonroot
+# Use numeric UID/GID (distroless nonroot = 65532) so kubelet can verify
+# runAsNonRoot: true without inspecting /etc/passwd inside the image.
+USER 65532:65532
 ENTRYPOINT ["/pgstress"]
