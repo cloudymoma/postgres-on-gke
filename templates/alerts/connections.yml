@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # Active + idle connections exceed 85% of max_connections on any instance.
 displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): connection pool near max_connections"

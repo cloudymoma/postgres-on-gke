@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Internal TCP load balancers for VPC-internal access (e.g., GCE VMs or other
 # GKE clusters). Postgres is never exposed on a public IP.
 #

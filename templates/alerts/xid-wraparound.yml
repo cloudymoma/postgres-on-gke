@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # Transaction ID age exceeds 1 billion (~50% of the 2^31 wraparound shutdown
 # limit). Metric comes from customQueriesConfigMap in templates/pg.prod.yml.

@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # GKE node system configuration for dedicated PostgreSQL nodes (c4-highmem-4).
 # Applied by bin/gke.sh via --system-config-from-file. Keep aligned with
 # node_config.{kubelet_config,linux_node_config} in terraform/gcp/main.tf.

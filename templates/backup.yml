@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Backup target (GCS via Workload Identity) + daily scheduled base backup.
 # WAL archiving is continuous, so point-in-time recovery is available
 # between base backups.

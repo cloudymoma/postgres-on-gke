@@ -438,3 +438,9 @@ The key conceptual difference: Elasticsearch scales writes horizontally by
 adding nodes; PostgreSQL is single-primary. Adding instances here scales
 **reads** and **availability**. If you outgrow a single primary for writes,
 that's a sharding conversation (e.g. Citus), not more replicas.
+
+## License
+
+Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE) and
+[NOTICE](NOTICE)). Vendored `Chart.js` in `stress/internal/report/assets/` is
+licensed under the MIT License (see `stress/internal/report/assets/CHARTJS-LICENSE.md`).

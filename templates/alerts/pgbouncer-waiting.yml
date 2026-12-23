@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # Clients are queued waiting for a backend Postgres connection in PgBouncer.
 # Only evaluates when templates/pooler.yml is deployed.

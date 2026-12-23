@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Disk-I/O-bound mixed OLTP workload exceeding shared_buffers (6 GB).
 # Scale 500 = 50M accounts (~7.5 GB table + ~1.1 GB PK index), forcing real
 # Hyperdisk Balanced random reads, PostgreSQL 18 AIO workers, WAL compression,

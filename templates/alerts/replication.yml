@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # A replica is more than 5 minutes behind, or is in recovery without a WAL
 # receiver. Expressions from CloudNativePG's sample rules, combined into a

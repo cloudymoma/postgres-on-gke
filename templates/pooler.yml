@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # PgBouncer connection pooler in front of the primary (read-write).
 # Applications connect to ${PG_CLUSTER}-pooler-rw:5432 instead of the
 # cluster service when they need many short-lived connections.

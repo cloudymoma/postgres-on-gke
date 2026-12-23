@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Google Managed Prometheus scrapes:
 #   1. CloudNativePG instance exporter (port "metrics", 9187) -> job="${PG_CLUSTER}"
 #   2. PgBouncer Pooler exporter (port "metrics", 9127)       -> job="${PG_CLUSTER}-pooler-rw"

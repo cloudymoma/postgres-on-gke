@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # Detects a primary failover or switchover via the custom timeline_id metric
 # defined in templates/pg.prod.yml.

@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # WAL usage on an instance exceeds 80% of the WAL volume's actual capacity
 # (automatically tracks online walStorage resizes without hardcoded byte limits).

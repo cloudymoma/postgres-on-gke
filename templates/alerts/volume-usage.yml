@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # Any volume (data or WAL) of an instance pod is over 80% full. Uses the GKE
 # system metric kubernetes.io/pod/volume/utilization, scoped to GKE_CLUSTER.

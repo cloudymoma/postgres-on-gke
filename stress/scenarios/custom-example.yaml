@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Template for testing your own schema. prepare: none means pgstress
 # creates nothing; the tables below must already exist in the database.
 name: my-app

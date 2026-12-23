@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Point-in-time recovery: bootstraps a NEW cluster from the GCS backups of
 # ${PG_CLUSTER}. Uncomment recoveryTarget to restore to a moment in time
 # instead of the latest available WAL.

@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Rendered by run.sh with envsubst. One Job per test run.
 # On production clusters, database nodes are tainted (dedicated=postgres:NoSchedule),
 # so pgstress naturally schedules onto the isolated system pool. Preferred

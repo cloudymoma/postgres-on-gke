@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Built-in pgbench-style TPC-B transaction (all writes go to the primary).
 # Scale 100 (10M accounts, 100 branches, ~1.5 GB) prevents artificial row-lock
 # serialization on branches at 100-150 concurrent workers while fitting inside

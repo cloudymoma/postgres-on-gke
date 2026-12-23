@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Production profile: 1 primary + 2 streaming replicas spread across 3 zones,
 # quorum synchronous replication (preferred), continuous WAL archiving and
 # daily base backups to GCS via the Barman Cloud plugin

@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Optional Dataplane V2 Ingress NetworkPolicies for PostgreSQL and PgBouncer.
 # Applied via `./bin/pg.sh netpol` (or automatically during `./bin/pg.sh deploy prod`
 # when ENABLE_NETPOL=1).

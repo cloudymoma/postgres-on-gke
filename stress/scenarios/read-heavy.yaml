@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # 90/10 read/write mix. Reads go to the -ro service, so adding replicas
 # (./bin/pg.sh scale N) should raise read throughput; writes stay on the primary.
 name: read-heavy

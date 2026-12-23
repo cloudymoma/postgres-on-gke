@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # The daily base backup (templates/backup.yml) has not succeeded for >26h,
 # or none has ever succeeded. The 1h duration covers the first backup after deploy.

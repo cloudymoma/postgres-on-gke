@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Dedicated Hyperdisk Balanced StorageClasses for PostgreSQL data and WAL.
 # Without explicit provisioned-iops-on-create / provisioned-throughput-on-create,
 # GKE provisions the baseline floor (3,000 IOPS / 140 MiB/s), leaving most of

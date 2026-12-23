@@ -1,3 +1,5 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # If archiving to GCS keeps failing, WAL piles up until the WAL volume fills
 # and the primary stops. Expression from CloudNativePG's sample rules.
