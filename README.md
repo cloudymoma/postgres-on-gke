@@ -188,8 +188,9 @@ session advisory locks, `LISTEN`) is not reliable across transactions.
 > hotspot.
 
 > **VPC MTU 8896 note:** `pg-gke-vpc` defaults to `VPC_MTU=8896` (jumbo frames)
-> for lower CPU overhead on WAL replication and bulk reads. If external clients
-> connect over 1500-MTU links (Cloud VPN, Interconnect, or peered 1460-MTU VPCs),
+> for lower CPU overhead on WAL replication and bulk reads. Changing VPC MTU
+> later requires stopping/recreating all nodes, so if external clients connect
+> over 1500-MTU links (Cloud VPN, Interconnect, or peered 1460-MTU VPCs),
 > ensure firewalls do not drop ICMP Fragmentation Needed (PMTUD), or set
 > `VPC_MTU=1460` (`vpc_mtu = 1460` in Terraform) before creating the cluster.
 
@@ -238,8 +239,8 @@ Set `recoveryTarget.targetTime` in `templates/pg.restore.yml` for PITR.
 
 `./bin/monitoring.sh setup` (part of `make init_prod`) makes Google Managed
 Prometheus scrape both the CloudNativePG exporter (`:9187`) and PgBouncer
-(`:9127`), and creates ten cluster-scoped Cloud Monitoring alert policies
-(`templates/alerts/`):
+(`rw` & `ro`, `:9127`), and creates ten cluster-scoped Cloud Monitoring alert
+policies (`templates/alerts/`):
 
 | Alert | Severity | Fires when |
 |---|---|---|
@@ -252,7 +253,7 @@ Prometheus scrape both the CloudNativePG exporter (`:9187`) and PgBouncer
 | primary failover or switchover detected | warning | PostgreSQL `timeline_id` increments |
 | connection pool near max_connections | warning | backends > 85% of `max_connections` for 5 min |
 | replica lagging or not streaming | warning | lag > 5 min, or a replica has no WAL receiver |
-| PgBouncer clients waiting | warning | clients queued in PgBouncer for > 5 min |
+| PgBouncer clients waiting | warning | clients queued in PgBouncer (`rw` or `ro`) for > 5 min |
 
 Set `ALERT_EMAIL=you@example.com` before `setup` to create/reuse an email
 channel and attach it to both new and already-existing policies. To update alert
@@ -332,7 +333,7 @@ For a complete billing-clean teardown, run in order:
 ./bin/lb.sh delete             # remove internal LBs and wait for GCP rules on the VPC to clear
 ./bin/monitoring.sh clean      # delete this cluster's 10 alert policies + PodMonitoring
 ./bin/pg.sh netpol delete      # optional: remove NetworkPolicies if applied
-./bin/pg.sh destroy            # delete Cluster (also delete Pooler if deployed)
+./bin/pg.sh destroy            # delete Cluster (also delete rw/ro Poolers if deployed)
 # Manually delete retained PVs and underlying GCE Hyperdisk disks if unneeded
 make clean_prod                # delete GKE cluster, dedicated VPC/NAT/firewall, and managed node SA
 ./bin/gcs_backup.sh clean      # optional: permanently delete GCS bucket + backup GSA
@@ -389,13 +390,14 @@ See `stress/README.md`.
 ## Terraform (optional)
 
 `terraform/gcp/` creates the same GCP resources as `./bin/gke.sh create` +
-`./bin/gcs_backup.sh setup` (dedicated custom VPC + subnet with Private Google
-Access + Cloud Router/NAT + CNPG/cert-manager webhook firewall, least-privilege
-node SA, Private GKE cluster with Dataplane V2, L4 ILB subsetting, Shielded
-Nodes, `STABLE` channel, `system-pool` + tuned/tainted `pg-nodes`, hardened
-backup bucket with PAP/Versioning/optional retention & CMEK, GSA with
-`objectAdmin` + `legacyBucketReader`, and Workload Identity binding). Keep its
-variables aligned with `config.sh` (`region`, `node_locations`, `cluster_name`,
+`./bin/gcs_backup.sh setup` (dedicated custom VPC with `MTU 8896` + subnet with
+Private Google Access + Cloud Router/NAT + CNPG/cert-manager webhook firewall,
+least-privilege node SA, Private GKE cluster with Dataplane V2, L4 ILB
+subsetting, Shielded Nodes, `STABLE` channel, tuned `system-pool` with gVNIC +
+TCP sysctls + tuned/tainted `pg-nodes`, hardened backup bucket with
+PAP/Versioning/optional retention & CMEK, GSA with `objectAdmin` +
+`legacyBucketReader`, and Workload Identity binding). Keep its variables
+aligned with `config.sh` (`region`, `node_locations`, `cluster_name`,
 `vpc_mtu`, `subnet_cidr`, `pods_cidr`, `services_cidr`,
 `master_ipv4_cidr_block`, `enable_private_endpoint`,
 `master_authorized_cidr_blocks`, `release_channel`, `machine_type`,
@@ -442,7 +444,7 @@ templates/
   lb.yml                      # regional internal TCP LBs (rw + ro, Local policy, RFC 1918 source ranges)
   networkpolicy.yml           # Optional Dataplane V2 Ingress NetworkPolicies for PG instances + PgBouncer (rw & ro)
   monitoring.yml              # PodMonitoring (Managed Prometheus) for instance + PgBouncer (rw & ro) pods
-  alerts/                    # 10 cluster-scoped Cloud Monitoring alert policies (PromQL)
+  alerts/                     # 10 cluster-scoped Cloud Monitoring alert policies (PromQL)
 terraform/gcp/               # optional IaC path matching the Private VPC/NAT, Node SA, dual-pool GKE + GCS setup
 stress/                      # pgstress load generator + HTML report (see stress/README.md)
 Makefile                     # init_demo / init_prod presets, status, clean_demo / clean_prod

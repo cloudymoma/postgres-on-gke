@@ -140,7 +140,7 @@ make test           # unit tests with -race (no database needed)
 make vet
 docker run -d --rm -p 5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18
 PGHOST=localhost PGUSER=postgres make integration
-go run ./cmd/pgstress run -scenario scenarios/tpcb.yaml -rw-host localhost -prepare -cleanup -out out/local
+PGUSER=postgres go run ./cmd/pgstress run -scenario scenarios/tpcb.yaml -rw-host localhost -prepare -cleanup -out out/local
 ```
 
 Layout:
