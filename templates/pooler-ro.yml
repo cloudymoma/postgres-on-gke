@@ -1,0 +1,81 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
+# Optional PgBouncer connection pooler in front of the read-only replicas.
+# Applications connect to ${PG_CLUSTER}-pooler-ro:5432 for high-fan-out
+# read-heavy workloads without exhausting replica max_connections.
+#
+# Deployed via `./bin/pg.sh pooler ro` (or `./bin/pg.sh pooler all`).
+# Schedules exclusively on the isolated system node pool (database nodes are
+# tainted dedicated=postgres:NoSchedule).
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: ${PG_CLUSTER}-pooler-ro
+  namespace: ${NAMESPACE}
+spec:
+  cluster:
+    name: ${PG_CLUSTER}
+  instances: 2
+  type: ro
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      max_client_conn: "1000"
+      default_pool_size: "50"
+      reserve_pool_size: "10"
+      reserve_pool_timeout: "3"
+      # Cap total server connections per pooler pod so 2 pods (<=160 conns
+      # spread across replicas) stay well below replica max_connections (200).
+      max_db_connections: "80"
+      # Enable protocol-level named prepared statements in transaction mode
+      # (PgBouncer >= 1.21) for pgx/JDBC statement caching.
+      max_prepared_statements: "200"
+      query_wait_timeout: "30"
+      server_idle_timeout: "180"
+      # Shorter server_lifetime (5 min vs 1h on rw) ensures read connections
+      # rebalance quickly onto newly scaled-out replicas via <cluster>-ro.
+      server_lifetime: "300"
+      # Keep flows alive across GCP ILB's 600s idle connection timeout.
+      tcp_keepalive: "1"
+      tcp_keepidle: "180"
+      tcp_keepintvl: "30"
+      tcp_keepcnt: "3"
+  template:
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              cnpg.io/poolerName: ${PG_CLUSTER}-pooler-ro
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    cnpg.io/poolerName: ${PG_CLUSTER}-pooler-ro
+---
+# Ensure GKE node upgrades drain read-only PgBouncer pods one at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ${PG_CLUSTER}-pooler-ro
+  namespace: ${NAMESPACE}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      cnpg.io/poolerName: ${PG_CLUSTER}-pooler-ro

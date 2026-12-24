@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Google Managed Prometheus scrapes:
 #   1. CloudNativePG instance exporter (port "metrics", 9187) -> job="${PG_CLUSTER}"
-#   2. PgBouncer Pooler exporter (port "metrics", 9127)       -> job="${PG_CLUSTER}-pooler-rw"
+#   2. PgBouncer Pooler rw exporter (port "metrics", 9127)    -> job="${PG_CLUSTER}-pooler-rw"
+#   3. PgBouncer Pooler ro exporter (port "metrics", 9127)    -> job="${PG_CLUSTER}-pooler-ro"
 # Series land in Cloud Monitoring with cluster="${GKE_CLUSTER}" and namespace="${NAMESPACE}".
 apiVersion: monitoring.googleapis.com/v1
 kind: PodMonitoring
@@ -27,6 +28,19 @@ spec:
   selector:
     matchLabels:
       cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
+  endpoints:
+    - port: metrics
+      interval: 30s
+---
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: ${PG_CLUSTER}-pooler-ro
+  namespace: ${NAMESPACE}
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/poolerName: ${PG_CLUSTER}-pooler-ro
   endpoints:
     - port: metrics
       interval: 30s

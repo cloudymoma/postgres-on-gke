@@ -10,7 +10,7 @@
 #   ./bin/pg.sh psql             # interactive/scripted psql on the current primary
 #   ./bin/pg.sh scale <n>        # change instance count (read replicas)
 #   ./bin/pg.sh backup           # trigger an on-demand base backup
-#   ./bin/pg.sh pooler           # deploy PgBouncer in front of the primary
+#   ./bin/pg.sh pooler [rw|ro|all]  # deploy PgBouncer (default: rw; ro for replicas; all for both)
 #   ./bin/pg.sh netpol [delete]  # apply (or remove) Dataplane V2 Ingress NetworkPolicies
 #   ./bin/pg.sh destroy          # delete the Cluster (requires confirmation)
 set -euo pipefail
@@ -160,7 +160,23 @@ EOF
 }
 
 pooler() {
-  render templates/pooler.yml | kubectl apply -f -
+  local mode="${1:-rw}"
+  case "$mode" in
+    rw)
+      render templates/pooler.yml | kubectl apply -f -
+      ;;
+    ro)
+      render templates/pooler-ro.yml | kubectl apply -f -
+      ;;
+    all)
+      render templates/pooler.yml | kubectl apply -f -
+      render templates/pooler-ro.yml | kubectl apply -f -
+      ;;
+    *)
+      echo "usage: pg.sh pooler [rw|ro|all]" >&2
+      exit 1
+      ;;
+  esac
   kubectl -n "$NAMESPACE" get pooler,pdb
 }
 
@@ -233,8 +249,12 @@ metadata:
     app.kubernetes.io/part-of: ${PG_CLUSTER}-netpol
 spec:
   podSelector:
-    matchLabels:
-      cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
+    matchExpressions:
+      - key: cnpg.io/poolerName
+        operator: In
+        values:
+          - ${PG_CLUSTER}-pooler-rw
+          - ${PG_CLUSTER}-pooler-ro
   policyTypes:
     - Ingress
   ingress:
@@ -287,8 +307,8 @@ case "${1:-}" in
   psql)     shift; psql_primary "$@" ;;
   scale)    scale "${2:?usage: pg.sh scale <instances>}" ;;
   backup)   backup ;;
-  pooler)   pooler ;;
+  pooler)   pooler "${2:-rw}" ;;
   netpol)   netpol "${2:-apply}" ;;
   destroy)  destroy ;;
-  *) echo "usage: $0 {deploy <demo|prod>|status|password|psql|scale <n>|backup|pooler|netpol [apply|delete]|destroy}" >&2; exit 1 ;;
+  *) echo "usage: $0 {deploy <demo|prod>|status|password|psql|scale <n>|backup|pooler [rw|ro|all]|netpol [apply|delete]|destroy}" >&2; exit 1 ;;
 esac

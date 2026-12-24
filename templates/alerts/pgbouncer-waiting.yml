@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Cloud Monitoring alert policy, created by bin/monitoring.sh.
 # Clients are queued waiting for a backend Postgres connection in PgBouncer.
-# Only evaluates when templates/pooler.yml is deployed.
+# Evaluates when templates/pooler.yml (rw) or templates/pooler-ro.yml (ro) is deployed.
 displayName: "${PG_CLUSTER} (${GKE_CLUSTER}/${NAMESPACE}): PgBouncer clients waiting"
 userLabels: {gke_cluster: "${GKE_CLUSTER}", pg_cluster: "${PG_CLUSTER}", pg_namespace: "${NAMESPACE}"}
 severity: WARNING
@@ -11,7 +11,7 @@ conditions:
   - displayName: clients queued in PgBouncer for >5 min
     conditionPrometheusQueryLanguage:
       query: >-
-        sum by (pod, database) (cnpg_pgbouncer_pools_cl_waiting{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job="${PG_CLUSTER}-pooler-rw"}) > 0
+        sum by (pod, database) (cnpg_pgbouncer_pools_cl_waiting{cluster="${GKE_CLUSTER}",namespace="${NAMESPACE}",job=~"${PG_CLUSTER}-pooler-(rw|ro)"}) > 0
       duration: 300s
       evaluationInterval: 60s
       disableMetricValidation: true

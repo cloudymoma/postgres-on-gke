@@ -51,11 +51,15 @@ spec:
           port: 5432
         - protocol: TCP
           port: 8000
-    # Same-namespace PgBouncer pooler and in-cluster pgstress load generator.
+    # Same-namespace PgBouncer poolers (rw + ro) and in-cluster pgstress load generator.
     - from:
         - podSelector:
-            matchLabels:
-              cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
+            matchExpressions:
+              - key: cnpg.io/poolerName
+                operator: In
+                values:
+                  - ${PG_CLUSTER}-pooler-rw
+                  - ${PG_CLUSTER}-pooler-ro
         - podSelector:
             matchLabels:
               app: pgstress
@@ -92,8 +96,12 @@ metadata:
     app.kubernetes.io/part-of: ${PG_CLUSTER}-netpol
 spec:
   podSelector:
-    matchLabels:
-      cnpg.io/poolerName: ${PG_CLUSTER}-pooler-rw
+    matchExpressions:
+      - key: cnpg.io/poolerName
+        operator: In
+        values:
+          - ${PG_CLUSTER}-pooler-rw
+          - ${PG_CLUSTER}-pooler-ro
   policyTypes:
     - Ingress
   ingress:

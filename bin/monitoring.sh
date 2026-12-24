@@ -90,7 +90,7 @@ setup() {
 }
 
 status() {
-  kubectl -n "$NAMESPACE" get podmonitoring "$PG_CLUSTER" "${PG_CLUSTER}-pooler-rw"
+  kubectl -n "$NAMESPACE" get podmonitoring "$PG_CLUSTER" "${PG_CLUSTER}-pooler-rw" "${PG_CLUSTER}-pooler-ro"
   gcloud monitoring policies list --project "$PROJECT_ID" \
     --filter "userLabels.gke_cluster=\"${GKE_CLUSTER}\" AND userLabels.pg_cluster=\"${PG_CLUSTER}\" AND userLabels.pg_namespace=\"${NAMESPACE}\"" \
     --format 'table(displayName,severity,enabled)'
@@ -102,7 +102,7 @@ clean() {
     [[ -n "$p" ]] || continue
     gcloud monitoring policies delete "$p" --project "$PROJECT_ID" --quiet
   done < <(cluster_policies)
-  kubectl -n "$NAMESPACE" delete podmonitoring "$PG_CLUSTER" "${PG_CLUSTER}-pooler-rw" --ignore-not-found
+  kubectl -n "$NAMESPACE" delete podmonitoring "$PG_CLUSTER" "${PG_CLUSTER}-pooler-rw" "${PG_CLUSTER}-pooler-ro" --ignore-not-found
 }
 
 case "${1:-}" in
