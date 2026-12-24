@@ -1,0 +1,17 @@
+# Copyright 2026 Google LLC
+# SPDX-License-Identifier: Apache-2.0
+# GKE node system configuration for the isolated system node pool
+# (runs PgBouncer poolers, CNPG operator, Barman controller, and pgstress).
+# Applied by bin/gke.sh via --system-config-from-file. Keep aligned with
+# google_container_node_pool.system_nodes.node_config.linux_node_config in
+# terraform/gcp/main.tf.
+linuxConfig:
+  cgroupMode: CGROUP_MODE_V2
+  sysctl:
+    # Tune TCP listen/backlog queues, 16 MiB socket buffers (for VPC MTU 8896),
+    # and TIME_WAIT reuse for high-churn PgBouncer and pgstress connections.
+    net.core.somaxconn: '4096'
+    net.core.netdev_max_backlog: '16384'
+    net.core.rmem_max: '16777216'
+    net.core.wmem_max: '16777216'
+    net.ipv4.tcp_tw_reuse: '1'

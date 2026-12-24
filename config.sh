@@ -24,6 +24,10 @@ NODE_SA_EMAIL="${NODE_SA_EMAIL:-${NODE_SA_NAME}@${PROJECT_ID}.iam.gserviceaccoun
 # Set PRIVATE_NODES=0 to fall back to public nodes on the default VPC.
 PRIVATE_NODES="${PRIVATE_NODES:-1}"
 VPC_NETWORK="${VPC_NETWORK:-${GKE_CLUSTER}-vpc}"
+# Jumbo frames (8896 bytes) reduce packetization and CPU overhead for WAL
+# replication, PgBouncer forwarding, and large query result sets. Override to
+# 1460 if peering with 1500-MTU networks where ICMP PMTUD is blocked.
+VPC_MTU="${VPC_MTU:-8896}"
 VPC_SUBNET="${VPC_SUBNET:-${GKE_CLUSTER}-subnet}"
 SUBNET_CIDR="${SUBNET_CIDR:-10.20.0.0/20}"
 PODS_RANGE_NAME="${PODS_RANGE_NAME:-${GKE_CLUSTER}-pods}"

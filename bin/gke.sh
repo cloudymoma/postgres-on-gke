@@ -89,11 +89,16 @@ ensure_node_sa() {
 # Pod/Service ranges), Cloud Router/NAT for private node egress, and the
 # control-plane ingress firewall for CNPG (9443) and cert-manager (10250) webhooks.
 ensure_network() {
-  echo "==> Ensuring dedicated VPC ${VPC_NETWORK}, subnet ${VPC_SUBNET}, and Cloud NAT ${CLOUD_NAT}"
+  if [[ ! "$VPC_MTU" =~ ^[0-9]+$ ]] || (( VPC_MTU < 1300 || VPC_MTU > 8896 )); then
+    echo "ERROR: VPC_MTU must be an integer between 1300 and 8896, got '${VPC_MTU}'" >&2
+    exit 1
+  fi
+  echo "==> Ensuring dedicated VPC ${VPC_NETWORK} (MTU ${VPC_MTU}), subnet ${VPC_SUBNET}, and Cloud NAT ${CLOUD_NAT}"
   if ! gcloud compute networks describe "$VPC_NETWORK" --project "$PROJECT_ID" >/dev/null 2>&1; then
     gcloud compute networks create "$VPC_NETWORK" \
       --project "$PROJECT_ID" \
-      --subnet-mode=custom >/dev/null
+      --subnet-mode=custom \
+      --mtu="$VPC_MTU" >/dev/null
   fi
 
   if ! gcloud compute networks subnets describe "$VPC_SUBNET" --region "$REGION" --project "$PROJECT_ID" >/dev/null 2>&1; then
@@ -195,6 +200,8 @@ create() {
       --num-nodes "$SYSTEM_NUM_NODES" \
       --service-account "$NODE_SA_EMAIL" \
       --scopes "https://www.googleapis.com/auth/cloud-platform" \
+      --system-config-from-file "templates/gke-system-node-config.yaml" \
+      --enable-gvnic \
       --workload-pool "${PROJECT_ID}.svc.id.goog" \
       --enable-ip-alias \
       --enable-dataplane-v2 \

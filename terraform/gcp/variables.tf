@@ -60,6 +60,16 @@ variable "cluster_name" {
   default     = "pg-gke"
 }
 
+variable "vpc_mtu" {
+  description = "Maximum Transmission Unit in bytes for the dedicated VPC (8896 enables jumbo frames; must match config.sh VPC_MTU)"
+  type        = number
+  default     = 8896
+  validation {
+    condition     = var.vpc_mtu >= 1300 && var.vpc_mtu <= 8896 && floor(var.vpc_mtu) == var.vpc_mtu
+    error_message = "vpc_mtu must be an integer between 1300 and 8896."
+  }
+}
+
 variable "subnet_cidr" {
   description = "Primary IPv4 CIDR for the dedicated GKE node subnet (must match config.sh SUBNET_CIDR)"
   type        = string

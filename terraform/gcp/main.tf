@@ -56,6 +56,7 @@ resource "google_project_iam_member" "gke_nodes_ar_reader" {
 resource "google_compute_network" "pg" {
   name                    = "${var.cluster_name}-vpc"
   auto_create_subnetworks = false
+  mtu                     = var.vpc_mtu
 }
 
 resource "google_compute_subnetwork" "pg" {
@@ -224,9 +225,25 @@ resource "google_container_node_pool" "system_nodes" {
     service_account   = google_service_account.gke_nodes.email
     boot_disk_kms_key = var.boot_disk_kms_key
 
+    gvnic {
+      enabled = true
+    }
+
     shielded_instance_config {
       enable_secure_boot          = true
       enable_integrity_monitoring = true
+    }
+
+    linux_node_config {
+      cgroup_mode = "CGROUP_MODE_V2"
+
+      sysctls = {
+        "net.core.somaxconn"          = "4096"
+        "net.core.netdev_max_backlog" = "16384"
+        "net.core.rmem_max"           = "16777216"
+        "net.core.wmem_max"           = "16777216"
+        "net.ipv4.tcp_tw_reuse"       = "1"
+      }
     }
 
     workload_metadata_config {
@@ -297,9 +314,13 @@ resource "google_container_node_pool" "pg_nodes" {
       }
 
       sysctls = {
-        "net.core.somaxconn"        = "4096"
-        "vm.dirty_background_bytes" = "67108864"
-        "vm.dirty_bytes"            = "536870912"
+        "net.core.somaxconn"          = "4096"
+        "net.core.netdev_max_backlog" = "16384"
+        "net.core.rmem_max"           = "16777216"
+        "net.core.wmem_max"           = "16777216"
+        "net.ipv4.tcp_tw_reuse"       = "1"
+        "vm.dirty_background_bytes"   = "67108864"
+        "vm.dirty_bytes"              = "536870912"
       }
     }
 

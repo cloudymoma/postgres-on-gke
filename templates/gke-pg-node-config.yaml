@@ -17,8 +17,13 @@ linuxConfig:
   hugepageConfig:
     hugepage_size2m: 3584
   sysctl:
-    # Support deeper TCP listen queues under connection bursts.
+    # Support deeper TCP listen/backlog queues, 16 MiB socket buffers for
+    # Jumbo-frame (MTU 8896) WAL replication and bulk reads, and fast TIME_WAIT reuse.
     net.core.somaxconn: '4096'
+    net.core.netdev_max_backlog: '16384'
+    net.core.rmem_max: '16777216'
+    net.core.wmem_max: '16777216'
+    net.ipv4.tcp_tw_reuse: '1'
     # Start background dirty-page writeback early (64 MiB) and cap dirty pages
     # at 512 MiB instead of Linux's default 10%/20% ratios (multi-GiB bursts).
     vm.dirty_background_bytes: '67108864'
