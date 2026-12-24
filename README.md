@@ -22,18 +22,20 @@ load balancing, alerting, and load testing.
 - **Demo**: zonal GKE cluster, 1 Postgres instance, no backups. For kicking tires.
 - **Production**: regional GKE cluster in `us-central1` across 3 zones on the
   `STABLE` release channel with Dataplane V2 (eBPF), Shielded Nodes, a
-  **dedicated custom VPC + Private GKE Nodes + Cloud NAT** (zero public IPs on
-  worker nodes, Private Google Access, TCP `9443`/`10250` control-plane webhook
-  firewall, optional `MASTER_AUTHORIZED_CIDRS`), and a **dedicated
-  least-privilege node service account** (`roles/container.defaultNodeServiceAccount`
-  + `roles/artifactregistry.reader`):
-  - **Isolated system node pool** (`e2-standard-2`, 1/zone): runs `kube-system`,
-    `cert-manager`, CNPG operator, Barman controller, PgBouncer, and `pgstress`.
+  **dedicated custom VPC (`MTU 8896` jumbo frames) + Private GKE Nodes + Cloud
+  NAT** (zero public IPs on worker nodes, Private Google Access, TCP
+  `9443`/`10250` control-plane webhook firewall, optional
+  `MASTER_AUTHORIZED_CIDRS`), and a **dedicated least-privilege node service
+  account** (`roles/container.defaultNodeServiceAccount` +
+  `roles/artifactregistry.reader`):
+  - **Isolated system node pool** (`e2-standard-2`, 1/zone, gVNIC + tuned TCP
+    sysctls): runs `kube-system`, `cert-manager`, CNPG operator, Barman
+    controller, PgBouncer (`rw` / `ro`), and `pgstress`.
   - **Dedicated PostgreSQL node pool** (`pg-nodes`, `c4-highmem-4`, 1/zone,
     tainted `dedicated=postgres:NoSchedule`, labeled `workload=postgres`):
     5th Gen Intel Xeon Emerald Rapids + Titanium I/O engine, gVNIC, kubelet
     `cpuManagerPolicy=static`, 7 GiB pre-allocated 2 MiB HugePages, THP
-    disabled, and tuned `vm.dirty_*` / `net.core.somaxconn` sysctls.
+    disabled, and tuned `vm.dirty_*` / TCP buffer & backlog sysctls.
   - **Storage**: dedicated `hyperdisk-pg-data` (20,000 IOPS / 250 MiB/s) and
     `hyperdisk-pg-wal` (15,000 IOPS / 150 MiB/s, 64 GiB WAL volume)
     StorageClasses with `reclaimPolicy: Retain`, `mountOptions: [noatime]`, and
@@ -43,9 +45,10 @@ load balancing, alerting, and load testing.
     strict 1-per-node and 1-per-zone placement, quorum synchronous replication
     (`method: any, number: 1, dataDurability: preferred`), short
     `smartShutdownTimeout: 15` (prevents idle pooled connections from stalling
-    failover), builtin `C.UTF-8` locale, PG 18 AIO workers, `zstd` WAL
-    compression, `pg_stat_statements`, and TCP keepalives tuned below GCP ILB's
-    600s idle timeout.
+    failover), builtin `C.UTF-8` locale, PG 18 AIO workers with `256kB`/`1MB`
+    I/O combining, proactive `bgwriter`, `zstd` WAL compression,
+    `pg_stat_statements`, and TCP keepalives tuned below GCP ILB's 600s idle
+    timeout.
   - **Backups**: continuous parallel `zstd` WAL archiving + daily `lz4` base
     backups to GCS via Workload Identity (`objectAdmin` + `legacyBucketReader`,
     Public Access Prevention + Object Versioning + optional bucket retention &
@@ -53,8 +56,9 @@ load balancing, alerting, and load testing.
   - **Networking**: regional internal TCP load balancers (`l4-regional-internal`
     with L4 ILB subsetting, `externalTrafficPolicy: Local`, and RFC 1918
     `loadBalancerSourceRanges`) for read-write and read-only traffic, hardened
-    PgBouncer with PDB, prepared-statement support, and `verify-full` TLS SANs,
-    plus optional Dataplane V2 Ingress `NetworkPolicy` (`./bin/pg.sh netpol`).
+    PgBouncer (`rw` and optional `ro`) with PDB, prepared-statement support,
+    and `verify-full` TLS SANs, plus optional Dataplane V2 Ingress
+    `NetworkPolicy` (`./bin/pg.sh netpol`).
   - **Maintenance**: GKE node auto-upgrades confined to a daily >=4h window
     (default 02:00–06:00 UTC, `MAINTENANCE_START` / `MAINTENANCE_END` in
     `config.sh`), with `max_surge=1, max_unavailable=0`.
@@ -154,19 +158,40 @@ Works identically for clusters created via `bin/gke.sh` or `terraform/gcp/`.
 ### Connection pooling
 
 ```bash
-./bin/pg.sh pooler            # PgBouncer (transaction pooling) at <cluster>-pooler-rw:5432
+./bin/pg.sh pooler            # read-write PgBouncer at <cluster>-pooler-rw:5432
+./bin/pg.sh pooler ro         # optional read-only PgBouncer at <cluster>-pooler-ro:5432
+./bin/pg.sh pooler all        # deploy both rw and ro poolers
 ```
 
-Two PgBouncer pods run on the isolated system pool with explicit CPU/memory
-requests and limits, a `PodDisruptionBudget` (`minAvailable: 1`), zone spread,
-`max_prepared_statements: "200"`, `max_db_connections: "80"`, and TCP keepalives.
-`templates/pg.prod.yml` adds `<cluster>-pooler-rw*` to
-`spec.certificates.serverAltDNSNames`, so clients can connect through PgBouncer
-with `sslmode=verify-full` against the `<cluster>-ca` secret. (If you add or
-change `serverAltDNSNames` on an existing cluster, delete `secret/<cluster>-server`
-to regenerate the certificate and run `kubectl -n pg rollout restart deploy/<cluster>-pooler-rw`
-so PgBouncer loads the updated cert.) Transaction pooling still means session
-state (`SET`, session advisory locks, `LISTEN`) is not reliable across transactions.
+Each pooler runs 2 PgBouncer pods on the isolated system pool (gVNIC + tuned
+TCP sysctls) with explicit CPU/memory requests and limits, a
+`PodDisruptionBudget` (`minAvailable: 1`), zone spread,
+`max_prepared_statements: "200"`, `max_db_connections: "80"`, and TCP
+keepalives. The read-only pooler (`templates/pooler-ro.yml`) uses a shorter
+`server_lifetime: "300"` so connections rebalance quickly across newly scaled
+replicas. `templates/pg.prod.yml` adds both `<cluster>-pooler-rw*` and
+`<cluster>-pooler-ro*` to `spec.certificates.serverAltDNSNames`, so clients can
+connect through either pooler with `sslmode=verify-full` against the
+`<cluster>-ca` secret. (If you add or change `serverAltDNSNames` on an existing
+cluster, delete `secret/<cluster>-server` to regenerate the certificate and run
+`kubectl -n pg rollout restart deploy/<cluster>-pooler-rw` / `-ro` so PgBouncer
+loads the updated cert.) Transaction pooling still means session state (`SET`,
+session advisory locks, `LISTEN`) is not reliable across transactions.
+
+> **Zone-local read routing tip (multi-zone cost & latency optimization):**
+> When application pods are evenly distributed across all 3 zones, you can
+> reduce cross-zone read latency and inter-zone egress charges by enabling
+> Kubernetes `trafficDistribution: PreferSameZone` (GKE 1.36+ GA; `PreferClose`
+> on GKE 1.31–1.35) on a custom read-only Service, and L4 Internal LB Zonal
+> Affinity (GKE 1.36+ GA) on `<cluster>-lb-ro`. Only enable this when client
+> traffic is balanced across zones so a single zone's replica does not become a
+> hotspot.
+
+> **VPC MTU 8896 note:** `pg-gke-vpc` defaults to `VPC_MTU=8896` (jumbo frames)
+> for lower CPU overhead on WAL replication and bulk reads. If external clients
+> connect over 1500-MTU links (Cloud VPN, Interconnect, or peered 1460-MTU VPCs),
+> ensure firewalls do not drop ICMP Fragmentation Needed (PMTUD), or set
+> `VPC_MTU=1460` (`vpc_mtu = 1460` in Terraform) before creating the cluster.
 
 ### Backups & point-in-time recovery
 
@@ -371,13 +396,13 @@ Nodes, `STABLE` channel, `system-pool` + tuned/tainted `pg-nodes`, hardened
 backup bucket with PAP/Versioning/optional retention & CMEK, GSA with
 `objectAdmin` + `legacyBucketReader`, and Workload Identity binding). Keep its
 variables aligned with `config.sh` (`region`, `node_locations`, `cluster_name`,
-`subnet_cidr`, `pods_cidr`, `services_cidr`, `master_ipv4_cidr_block`,
-`enable_private_endpoint`, `master_authorized_cidr_blocks`, `release_channel`,
-`machine_type`, `boot_disk_type`, `boot_disk_kms_key`, `nodes_per_zone`,
-`pg_hugepage_size_2m`, `system_machine_type`, `system_nodes_per_zone`,
-`backup_bucket_location`, `backup_retention_days`, `backup_bucket_kms_key`,
-`pg_namespace`, `pg_cluster_name`, `maintenance_start/end`). Then continue with
-the scripts:
+`vpc_mtu`, `subnet_cidr`, `pods_cidr`, `services_cidr`,
+`master_ipv4_cidr_block`, `enable_private_endpoint`,
+`master_authorized_cidr_blocks`, `release_channel`, `machine_type`,
+`boot_disk_type`, `boot_disk_kms_key`, `nodes_per_zone`, `pg_hugepage_size_2m`,
+`system_machine_type`, `system_nodes_per_zone`, `backup_bucket_location`,
+`backup_retention_days`, `backup_bucket_kms_key`, `pg_namespace`,
+`pg_cluster_name`, `maintenance_start/end`). Then continue with the scripts:
 
 ```bash
 cd terraform/gcp && terraform init && terraform apply -var project_id=<your-project> && cd ../..
@@ -405,16 +430,18 @@ bin/
   lb.sh                # regional internal TCP LBs (Local traffic policy, RFC 1918 source ranges)
   monitoring.sh        # Managed Prometheus scraping + cluster-scoped Cloud Monitoring alert policies
 templates/
-  gke-pg-node-config.yaml    # GKE kubelet static CPU manager + 2MiB HugePages + THP/sysctl tuning
-  pg.demo.yml                # 1-instance Cluster
-  pg.prod.yml                # 3-instance HA Cluster, Guaranteed QoS + HugePages + PG 18 tuning + sync repl
-  storageclass.hyperdisk.yml # Separate Hyperdisk Balanced StorageClasses for data and WAL (Retain, noatime, opt-in CMEK)
-  backup.yml                 # ObjectStore (GCS, parallel zstd WAL + lz4 data, bounded sidecar) + daily ScheduledBackup
-  pg.restore.yml             # PITR: new cluster bootstrapped from GCS + its own ScheduledBackup
-  pooler.yml                 # PgBouncer (bounded resources, PDB, zone spread, prepared statements)
-  lb.yml                     # regional internal TCP LBs (rw + ro, Local policy, RFC 1918 source ranges)
-  networkpolicy.yml          # Optional Dataplane V2 Ingress NetworkPolicies for PG instances + PgBouncer
-  monitoring.yml             # PodMonitoring (Managed Prometheus) for instance + PgBouncer pods
+  gke-pg-node-config.yaml     # GKE DB-pool static CPU manager + 2MiB HugePages + THP/TCP/dirty-page sysctls
+  gke-system-node-config.yaml # GKE system-pool TCP buffer/backlog/TIME_WAIT sysctls (PgBouncer & pgstress)
+  pg.demo.yml                 # 1-instance Cluster
+  pg.prod.yml                 # 3-instance HA Cluster, Guaranteed QoS + HugePages + PG 18 tuning + sync repl
+  storageclass.hyperdisk.yml  # Separate Hyperdisk Balanced StorageClasses for data and WAL (Retain, noatime, opt-in CMEK)
+  backup.yml                  # ObjectStore (GCS, parallel zstd WAL + lz4 data, bounded sidecar) + daily ScheduledBackup
+  pg.restore.yml              # PITR: new cluster bootstrapped from GCS + its own ScheduledBackup
+  pooler.yml                  # Read-write PgBouncer (bounded resources, PDB, zone spread, prepared statements)
+  pooler-ro.yml               # Optional read-only PgBouncer for replicas (short server_lifetime, PDB, verify-full)
+  lb.yml                      # regional internal TCP LBs (rw + ro, Local policy, RFC 1918 source ranges)
+  networkpolicy.yml           # Optional Dataplane V2 Ingress NetworkPolicies for PG instances + PgBouncer (rw & ro)
+  monitoring.yml              # PodMonitoring (Managed Prometheus) for instance + PgBouncer (rw & ro) pods
   alerts/                    # 10 cluster-scoped Cloud Monitoring alert policies (PromQL)
 terraform/gcp/               # optional IaC path matching the Private VPC/NAT, Node SA, dual-pool GKE + GCS setup
 stress/                      # pgstress load generator + HTML report (see stress/README.md)
