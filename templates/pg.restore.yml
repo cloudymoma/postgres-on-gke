@@ -69,6 +69,10 @@ spec:
       - ${PG_CLUSTER}-restored-pooler-rw.${NAMESPACE}
       - ${PG_CLUSTER}-restored-pooler-rw.${NAMESPACE}.svc
       - ${PG_CLUSTER}-restored-pooler-rw.${NAMESPACE}.svc.cluster.local
+      - ${PG_CLUSTER}-restored-pooler-ro
+      - ${PG_CLUSTER}-restored-pooler-ro.${NAMESPACE}
+      - ${PG_CLUSTER}-restored-pooler-ro.${NAMESPACE}.svc
+      - ${PG_CLUSTER}-restored-pooler-ro.${NAMESPACE}.svc.cluster.local
 
   # Workload Identity: pods run as the K8s SA named after the cluster;
   # this annotation maps it to the GSA created by bin/gcs_backup.sh.
@@ -132,8 +136,12 @@ spec:
       wal_compression: "zstd"
       io_method: "worker"
       io_workers: "4"
+      io_max_combine_limit: "1MB"
+      io_combine_limit: "256kB"
       effective_io_concurrency: "64"
       random_page_cost: "1.1"
+      bgwriter_lru_maxpages: "400"
+      bgwriter_lru_multiplier: "3.0"
       max_slot_wal_keep_size: "20GB"
       tcp_keepalives_idle: "180"
       tcp_keepalives_interval: "30"

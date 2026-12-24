@@ -70,14 +70,18 @@ spec:
   smartShutdownTimeout: 15
   stopDelay: 180
 
-  # Add PgBouncer service hostnames to the server TLS certificate SANs so
-  # applications connecting via PgBouncer can also enforce sslmode=verify-full.
+  # Add PgBouncer rw/ro service hostnames to the server TLS certificate SANs so
+  # applications connecting via either pooler can enforce sslmode=verify-full.
   certificates:
     serverAltDNSNames:
       - ${PG_CLUSTER}-pooler-rw
       - ${PG_CLUSTER}-pooler-rw.${NAMESPACE}
       - ${PG_CLUSTER}-pooler-rw.${NAMESPACE}.svc
       - ${PG_CLUSTER}-pooler-rw.${NAMESPACE}.svc.cluster.local
+      - ${PG_CLUSTER}-pooler-ro
+      - ${PG_CLUSTER}-pooler-ro.${NAMESPACE}
+      - ${PG_CLUSTER}-pooler-ro.${NAMESPACE}.svc
+      - ${PG_CLUSTER}-pooler-ro.${NAMESPACE}.svc.cluster.local
 
   # Initialize with PostgreSQL's builtin C.UTF-8 locale provider so future
   # Debian/glibc upgrades in container images cannot silently corrupt B-Tree
@@ -170,12 +174,20 @@ spec:
       checkpoint_completion_target: "0.9"
       wal_compression: "zstd"                # Cuts WAL disk I/O, replication traffic, and GCS footprint
 
-      # PostgreSQL 18 Asynchronous I/O and Hyperdisk Balanced planner tuning.
-      # GKE's default seccomp profile blocks io_uring_setup, so use AIO workers.
+      # PostgreSQL 18 Asynchronous I/O, I/O combining, and Hyperdisk Balanced
+      # planner tuning. GKE's default seccomp profile blocks io_uring_setup, so
+      # use AIO workers with 256kB read/write combining (1MB server cap).
       io_method: "worker"
       io_workers: "4"
+      io_max_combine_limit: "1MB"
+      io_combine_limit: "256kB"
       effective_io_concurrency: "64"
       random_page_cost: "1.1"
+
+      # Background writer tuning: proactively flush dirty buffers so client
+      # backends rarely stall on synchronous evictions during write bursts.
+      bgwriter_lru_maxpages: "400"
+      bgwriter_lru_multiplier: "3.0"
 
       # HA replication slots are enabled by default; cap WAL retained for an
       # offline replica so the 64Gi WAL volume cannot fill and halt the primary.
